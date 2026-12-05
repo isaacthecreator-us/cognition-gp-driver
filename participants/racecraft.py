@@ -41,6 +41,11 @@ class RaceCraftParams:
     enabled: bool = True
     max_steer_rad: float = 0.4
 
+    # Pace: scale the base policy's target speed, then cap it (0 = no cap).
+    # Applies solo too, so the research loop can tune pace without retraining.
+    speed_scale: float = 1.0
+    speed_cap_mps: float = 0.0
+
     # Following: keep at least this time gap to an aligned car ahead.
     follow_gap_s: float = 0.32
     follow_gain: float = 1.5          # (m/s) of speed per metre of gap error.
@@ -177,6 +182,10 @@ class RaceCraft:
         decision = RaceCraftDecision(steer, target)
         if not p.enabled:
             return decision
+        target *= p.speed_scale
+        if p.speed_cap_mps > 0:
+            target = min(target, p.speed_cap_mps)
+        decision.target_speed_mps = target
 
         cars = parse_radar(opponents)
         speed = max(_finite(speed_mps), 0.0)

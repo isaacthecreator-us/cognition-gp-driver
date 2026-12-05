@@ -111,6 +111,11 @@ class RaceCraftTest(unittest.TestCase):
         self.assertLessEqual(abs(d.steering_rad), 0.4)
         self.assertGreaterEqual(d.target_speed_mps, 0.0)
 
+    def test_speed_scale_and_cap_apply_solo(self):
+        craft = RaceCraft(RaceCraftParams(speed_scale=1.2, speed_cap_mps=9.0))
+        self.assertAlmostEqual(craft.adjust(0.0, 7.0, speed_mps=7.0).target_speed_mps, 8.4)
+        self.assertAlmostEqual(craft.adjust(0.0, 8.0, speed_mps=8.0).target_speed_mps, 9.0)
+
     def test_params_round_trip_and_reject_unknown_keys(self):
         params = RaceCraftParams.from_dict({"tow_speed_bonus_mps": 1, "overtake": 0})
         self.assertEqual((params.tow_speed_bonus_mps, params.overtake), (1.0, False))
