@@ -1,0 +1,304 @@
+"""Race-craft layer: radar rules that adjust a base policy's steering and target speed.
+
+The vision policy decides the racing line and the solo pace. This layer only
+intervenes when other cars are near: it follows safely, uses the tow, pulls out
+to overtake on straights, gives room side by side, covers a car behind, and
+lifts in corners when in dirty air. It never raises speed except to use a tow
+on a straight.
+
+Gaps are measured in seconds (distance / own speed), so the same parameters
+work at any car or track scale. Every number lives in ``RaceCraftParams`` so it
+can be tuned automatically; ``RaceCraftParams.from_json`` loads overrides from
+the staged weights directory.
+
+Radar sign conventions are not documented in the starter. They are isolated
+in the constants below; verify them against the simulator before racing.
+"""
+
+from __future__ import annotations
+
+from dataclasses import dataclass, field, fields, asdict
+import json
+import math
+from pathlib import Path
+from typing import Any, Iterable
+
+# --- Radar conventions (verify against simulation.grand_prix.policy) -------
+LONGITUDINAL_SIGN = 1.0  # +1 if longitudinal_m > 0 means the other car is ahead.
+LATERAL_SIGN = 1.0       # +1 if lateral_m > 0 means the other car is to our left.
+CLOSING_SIGN = 1.0       # +1 if closing_speed_mps > 0 means the gap is shrinking.
+STEER_LEFT_SIGN = 1.0    # +1 if positive steering turns left (starter RULES.md says so).
+
+DEFAULT_CAR_LENGTH_M = 0.58  # Fallbacks when the radar omits chassis size.
+DEFAULT_CAR_WIDTH_M = 0.31
+
+# Pit states during which the car should hold its line (no lateral moves).
+QUIET_PIT_STATES = {"", "none", "idle", "pending", "served", "done", "complete", "completed", "available"}
+
+
+@dataclass
+class RaceCraftParams:
+    enabled: bool = True
+    max_steer_rad: float = 0.4
+
+    # Following: keep at least this time gap to an aligned car ahead.
+    follow_gap_s: float = 0.32
+    follow_gain: float = 1.5          # (m/s) of speed per metre of gap error.
+    emergency_ttc_s: float = 0.6      # Brake to the leader's speed below this time-to-contact.
+    lateral_clearance: float = 1.25   # Cars "overlap" if |lateral| < clearance * mean width.
+
+    # Corners vs straights, judged from the base policy's own steering.
+    straight_steer_rad: float = 0.05
+    corner_steer_rad: float = 0.10
+
+    # Slipstream: wake runs to 1.0 s; tow is zero below 0.30 s and full from 0.60 s.
+    tow_min_gap_s: float = 0.30
+    tow_max_gap_s: float = 1.00
+    tow_speed_bonus_mps: float = 0.6
+
+    # Dirty air: lift in corners behind a car.
+    dirty_air_gap_s: float = 1.0
+    dirty_air_slowdown: float = 0.06
+
+    # Grip: scale corner speed by grip_fraction ** exponent (0 disables).
+    grip_speed_exponent: float = 0.0
+
+    # Overtaking.
+    overtake: bool = True
+    overtake_gap_s: float = 0.7       # Start the move inside this gap.
+    overtake_min_closing_mps: float = 0.1
+    overtake_steer_rad: float = 0.035
+    overtake_hold_ticks: int = 25     # Keep the chosen side for at least this long.
+
+    # Side by side: steer gently away from an overlapping car.
+    side_by_side_steer_rad: float = 0.03
+
+    # Defending: drift toward a closing car behind, only on straights.
+    defend: bool = True
+    defend_gap_s: float = 0.6
+    defend_min_closing_mps: float = 0.2
+    defend_steer_rad: float = 0.015
+
+    # Back off aggression when damaged.
+    cautious_damage: float = 0.5
+
+    @classmethod
+    def from_dict(cls, values: dict[str, Any]) -> "RaceCraftParams":
+        known = {f.name: f for f in fields(cls)}
+        unknown = sorted(set(values) - set(known))
+        if unknown:
+            raise ValueError(f"unknown race-craft parameters: {', '.join(unknown)}")
+        params = cls()
+        for name, value in values.items():
+            kind = type(getattr(params, name))
+            setattr(params, name, kind(value))
+        return params
+
+    @classmethod
+    def from_json(cls, path: Path) -> "RaceCraftParams":
+        return cls.from_dict(json.loads(Path(path).read_text()))
+
+    def to_dict(self) -> dict[str, Any]:
+        return asdict(self)
+
+
+@dataclass(frozen=True)
+class Car:
+    """One valid radar reading in our frame: +ahead, +left, +closing."""
+
+    ahead_m: float
+    left_m: float
+    closing_mps: float
+    length_m: float
+    width_m: float
+
+
+def _get(reading: Any, name: str, default: float = 0.0) -> Any:
+    if isinstance(reading, dict):
+        return reading.get(name, default)
+    return getattr(reading, name, default)
+
+
+def _finite(value: Any, default: float = 0.0) -> float:
+    try:
+        value = float(value)
+    except (TypeError, ValueError):
+        return default
+    return value if math.isfinite(value) else default
+
+
+def parse_radar(opponents: Iterable[Any] | None) -> list[Car]:
+    """Convert raw radar slots into ``Car`` records, dropping invalid ones."""
+    cars = []
+    for reading in opponents or ():
+        if not _get(reading, "valid", False):
+            continue
+        ahead = LONGITUDINAL_SIGN * _finite(_get(reading, "longitudinal_m"))
+        left = LATERAL_SIGN * _finite(_get(reading, "lateral_m"))
+        range_m = _finite(_get(reading, "range_m"))
+        # A reading with a range but no position has no usable geometry.
+        if abs(ahead) < 1e-3 and abs(left) < 1e-3 and range_m > 0.1:
+            continue
+        cars.append(Car(
+            ahead_m=ahead,
+            left_m=left,
+            closing_mps=CLOSING_SIGN * _finite(_get(reading, "closing_speed_mps")),
+            length_m=_finite(_get(reading, "length_m"), DEFAULT_CAR_LENGTH_M) or DEFAULT_CAR_LENGTH_M,
+            width_m=_finite(_get(reading, "width_m"), DEFAULT_CAR_WIDTH_M) or DEFAULT_CAR_WIDTH_M,
+        ))
+    return cars
+
+
+@dataclass
+class RaceCraftDecision:
+    steering_rad: float
+    target_speed_mps: float
+    mode: str = "solo"
+    notes: list[str] = field(default_factory=list)
+
+
+class RaceCraft:
+    """Stateful rule layer. Call ``reset()`` between sessions."""
+
+    def __init__(self, params: RaceCraftParams | None = None) -> None:
+        self.params = params or RaceCraftParams()
+        self.reset()
+
+    def reset(self) -> None:
+        self._side = 0.0          # Chosen overtaking side: +1 left, -1 right.
+        self._side_ticks = 0
+
+    def adjust(self, steering_rad: float, target_speed_mps: float, *, speed_mps: float,
+               opponents: Iterable[Any] | None = None, situation: Any = None,
+               car_state: Any = None) -> RaceCraftDecision:
+        p = self.params
+        steer = _finite(steering_rad)
+        target = max(0.0, _finite(target_speed_mps))
+        decision = RaceCraftDecision(steer, target)
+        if not p.enabled:
+            return decision
+
+        cars = parse_radar(opponents)
+        speed = max(_finite(speed_mps), 0.0)
+        own_width = DEFAULT_CAR_WIDTH_M
+
+        # Grip scaling in corners applies even without traffic.
+        grip = _finite(_get(situation, "grip_fraction", 1.0), 1.0) if situation is not None else 1.0
+        cornering = abs(steer) >= p.corner_steer_rad
+        straight = abs(steer) <= p.straight_steer_rad
+        if p.grip_speed_exponent > 0 and cornering and 0 < grip < 1:
+            target *= grip ** p.grip_speed_exponent
+            decision.notes.append("grip")
+
+        if not cars:
+            self._decay_side()
+            decision.target_speed_mps = target
+            return decision
+
+        damage = _finite(_get(car_state, "damage_fraction", 0.0)) if car_state is not None else 0.0
+        cautious = damage >= p.cautious_damage
+        pit_busy = self._pit_busy(situation)
+        lateral_allowed = not pit_busy
+
+        def overlaps(car: Car) -> bool:
+            return abs(car.left_m) < p.lateral_clearance * 0.5 * (own_width + car.width_m)
+
+        def gap_s(distance_m: float) -> float:
+            return max(distance_m, 0.0) / max(speed, 1.0)
+
+        ahead = [c for c in cars if c.ahead_m > 0.5 * c.length_m]
+        behind = [c for c in cars if c.ahead_m < -0.5 * c.length_m]
+        alongside = [c for c in cars if abs(c.ahead_m) <= 0.5 * c.length_m + 0.5 * DEFAULT_CAR_LENGTH_M]
+
+        steer_bias = 0.0
+        mode = "traffic"
+
+        # 1. Nearest car ahead that we would hit if we held our line.
+        blockers = sorted((c for c in ahead if overlaps(c)), key=lambda c: c.ahead_m)
+        leader = blockers[0] if blockers else None
+        if leader is not None:
+            clear_m = leader.ahead_m - leader.length_m
+            leader_speed = max(0.0, speed - leader.closing_mps)
+            lead_gap = gap_s(clear_m)
+
+            # Safe-following cap: gap controller on the time gap.
+            desired_m = leader_speed * p.follow_gap_s + 0.5 * leader.length_m
+            cap = leader_speed + p.follow_gain * (clear_m - desired_m)
+            if leader.closing_mps > 0 and clear_m / leader.closing_mps < p.emergency_ttc_s:
+                cap = min(cap, leader_speed * 0.9)
+                decision.notes.append("emergency")
+            if cap < target:
+                target = max(0.0, cap)
+                decision.notes.append("follow")
+                mode = "follow"
+
+            # Tow: on a straight in the wake, ask for more speed (the sim caps it).
+            if straight and p.tow_min_gap_s <= lead_gap <= p.tow_max_gap_s and "follow" not in decision.notes:
+                target += p.tow_speed_bonus_mps
+                decision.notes.append("tow")
+                mode = "tow"
+
+            # Dirty air: lift a little in corners.
+            if cornering and lead_gap <= p.dirty_air_gap_s:
+                target *= 1.0 - p.dirty_air_slowdown
+                decision.notes.append("dirty-air")
+
+            # Overtake: pull out on a straight when close and faster.
+            if (p.overtake and not cautious and lateral_allowed and straight
+                    and lead_gap <= p.overtake_gap_s
+                    and (leader.closing_mps >= p.overtake_min_closing_mps or "tow" in decision.notes)):
+                if self._side_ticks <= 0 or self._side == 0.0:
+                    # Go to the side the leader is not on; default to the inside of our steering.
+                    if abs(leader.left_m) > 0.05 * leader.width_m:
+                        self._side = -math.copysign(1.0, leader.left_m)
+                    else:
+                        self._side = math.copysign(1.0, steer * STEER_LEFT_SIGN) if steer else 1.0
+                self._side_ticks = p.overtake_hold_ticks
+                steer_bias += self._side * p.overtake_steer_rad * STEER_LEFT_SIGN
+                decision.notes.append("overtake")
+                mode = "overtake"
+
+        # 2. Side by side: make room, never turn in on a car alongside.
+        for car in alongside:
+            if abs(car.left_m) < 2.5 * (own_width + car.width_m) and lateral_allowed:
+                away = -math.copysign(1.0, car.left_m) if car.left_m else 0.0
+                steer_bias += away * p.side_by_side_steer_rad * STEER_LEFT_SIGN
+                # Cancel any part of the base steering that points at the car.
+                toward = math.copysign(1.0, car.left_m) * STEER_LEFT_SIGN
+                if steer * toward > 0 and abs(car.left_m) < 1.5 * (own_width + car.width_m):
+                    steer *= 0.5
+                decision.notes.append("side-by-side")
+                mode = "side-by-side"
+
+        # 3. Defend: cover a closing car behind, on straights, before it is alongside.
+        if p.defend and not cautious and lateral_allowed and straight and not alongside and leader is None:
+            threats = [c for c in behind
+                       if c.closing_mps >= p.defend_min_closing_mps and gap_s(-c.ahead_m) <= p.defend_gap_s]
+            if threats:
+                threat = max(threats, key=lambda c: c.ahead_m)  # Closest behind.
+                if abs(threat.left_m) > 0.25 * threat.width_m:
+                    steer_bias += math.copysign(1.0, threat.left_m) * p.defend_steer_rad * STEER_LEFT_SIGN
+                    decision.notes.append("defend")
+                    mode = "defend"
+
+        if "overtake" not in decision.notes:
+            self._decay_side()
+        decision.steering_rad = max(-p.max_steer_rad, min(p.max_steer_rad, steer + steer_bias))
+        decision.target_speed_mps = max(0.0, target)
+        decision.mode = mode
+        return decision
+
+    def _decay_side(self) -> None:
+        if self._side_ticks > 0:
+            self._side_ticks -= 1
+        else:
+            self._side = 0.0
+
+    @staticmethod
+    def _pit_busy(situation: Any) -> bool:
+        if situation is None:
+            return False
+        if _get(situation, "pit_requested", False):
+            return True
+        status = str(_get(situation, "pit_status", "") or "").lower()
+        return status not in QUIET_PIT_STATES

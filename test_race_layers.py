@@ -1,0 +1,237 @@
+"""Tests for the race-craft and pit-strategy layers. Run: python -m unittest test_race_layers"""
+
+import itertools
+import unittest
+
+from tests import sim_stub
+
+sim_stub.install()
+
+import numpy as np  # noqa: E402
+
+from participants.race_driver import RaceDriver  # noqa: E402
+from participants.racecraft import RaceCraft, RaceCraftParams, parse_radar  # noqa: E402
+from participants.strategy import PitPlanner, StrategyParams  # noqa: E402
+from simulation.grand_prix.policy import (  # noqa: E402
+    Action, CarState, Observation, OpponentReading, RaceSituation,
+)
+
+FRAME = np.zeros((8, 8, 3), np.uint8)
+
+
+def car(ahead, left=0.0, closing=0.0):
+    return OpponentReading(valid=True, range_m=float(np.hypot(ahead, left)), longitudinal_m=ahead,
+                           lateral_m=left, closing_speed_mps=closing)
+
+
+def situation(lap=1, total=10, *, open_=True, requested=False, served=False, compound="medium",
+              used=None, satisfied=False, grip=1.0, status="pending"):
+    return RaceSituation(3, lap, total, 5.0, 5.0, grip, open_, status, requested, served,
+                         tyre_compound=compound, compounds_used=tuple(used or (compound,)),
+                         two_compound_satisfied=satisfied)
+
+
+class RaceCraftTest(unittest.TestCase):
+    def setUp(self):
+        self.craft = RaceCraft()
+
+    def adjust(self, steer=0.0, target=8.0, speed=8.0, cars=(), sit=None, state=None):
+        return self.craft.adjust(steer, target, speed_mps=speed, opponents=cars, situation=sit, car_state=state)
+
+    def test_no_traffic_passes_base_action_through(self):
+        d = self.adjust(0.12, 6.5, cars=(OpponentReading(),) * 4)
+        self.assertEqual((d.steering_rad, d.target_speed_mps, d.mode), (0.12, 6.5, "solo"))
+
+    def test_reading_without_geometry_is_ignored(self):
+        # Mirrors the starter's wire test: valid slot with only a range.
+        self.assertEqual(parse_radar([OpponentReading(valid=True, range_m=15)]), [])
+
+    def test_follows_a_slower_car_ahead(self):
+        d = self.adjust(cars=[car(1.5, 0.0, closing=3.0)])
+        self.assertLess(d.target_speed_mps, 5.0 + 0.5)
+        self.assertIn("follow", d.notes)
+
+    def test_emergency_brake_on_short_time_to_contact(self):
+        d = self.adjust(cars=[car(1.0, 0.0, closing=4.0)])
+        self.assertIn("emergency", d.notes)
+        self.assertLessEqual(d.target_speed_mps, 4.0 * 0.9 + 1e-9)
+
+    def test_tow_on_straight_in_the_wake(self):
+        # 4 m ahead at 8 m/s ~ 0.43 s clear gap after car length, matched speed.
+        d = self.adjust(cars=[car(4.0, 0.0, closing=0.0)])
+        self.assertIn("tow", d.notes)
+        self.assertGreater(d.target_speed_mps, 8.0)
+
+    def test_no_tow_in_corners_and_lift_in_dirty_air(self):
+        d = self.adjust(steer=0.2, cars=[car(4.0, 0.0, closing=0.0)])
+        self.assertNotIn("tow", d.notes)
+        self.assertIn("dirty-air", d.notes)
+        self.assertLess(d.target_speed_mps, 8.0)
+
+    def test_overtakes_on_the_side_away_from_the_leader(self):
+        d = self.adjust(cars=[car(3.0, 0.1, closing=1.0)])  # Leader slightly left.
+        self.assertIn("overtake", d.notes)
+        self.assertLess(d.steering_rad, 0.0)  # Pull out right.
+        # Side is sticky across ticks even if the leader drifts across.
+        d2 = self.adjust(cars=[car(2.8, -0.05, closing=1.0)])
+        self.assertLess(d2.steering_rad, 0.0)
+
+    def test_gives_room_to_a_car_alongside(self):
+        d = self.adjust(steer=0.0, cars=[car(0.0, 0.45)])  # Alongside on our left.
+        self.assertIn("side-by-side", d.notes)
+        self.assertLess(d.steering_rad, 0.0)
+
+    def test_never_steers_harder_into_a_car_alongside(self):
+        d = self.adjust(steer=0.04, cars=[car(0.0, 0.4)])
+        self.assertLess(d.steering_rad, 0.04)
+
+    def test_defends_from_a_closing_car_behind(self):
+        d = self.adjust(cars=[car(-2.5, -0.3, closing=1.0)])
+        self.assertIn("defend", d.notes)
+        self.assertLess(d.steering_rad, 0.0)
+
+    def test_holds_line_while_pitting(self):
+        d = self.adjust(cars=[car(3.0, 0.1, closing=1.0)], sit=situation(requested=True))
+        self.assertNotIn("overtake", d.notes)
+        self.assertEqual(d.steering_rad, 0.0)
+
+    def test_no_attacks_when_damaged(self):
+        d = self.adjust(cars=[car(3.0, 0.1, closing=1.0)], state=CarState(damage_fraction=0.7))
+        self.assertNotIn("overtake", d.notes)
+
+    def test_grip_scaling_only_in_corners_when_enabled(self):
+        craft = RaceCraft(RaceCraftParams(grip_speed_exponent=0.5))
+        corner = craft.adjust(0.2, 8.0, speed_mps=8.0, opponents=(), situation=situation(grip=0.64))
+        straight = craft.adjust(0.0, 8.0, speed_mps=8.0, opponents=(), situation=situation(grip=0.64))
+        self.assertAlmostEqual(corner.target_speed_mps, 8.0 * 0.8)
+        self.assertEqual(straight.target_speed_mps, 8.0)
+
+    def test_steering_is_clipped_and_speed_nonnegative(self):
+        d = self.adjust(steer=1.5, target=-3.0, cars=[car(0.5, 0.0, closing=9.0)])
+        self.assertLessEqual(abs(d.steering_rad), 0.4)
+        self.assertGreaterEqual(d.target_speed_mps, 0.0)
+
+    def test_params_round_trip_and_reject_unknown_keys(self):
+        params = RaceCraftParams.from_dict({"tow_speed_bonus_mps": 1, "overtake": 0})
+        self.assertEqual((params.tow_speed_bonus_mps, params.overtake), (1.0, False))
+        with self.assertRaises(ValueError):
+            RaceCraftParams.from_dict({"tow_bonus": 1})
+
+
+class PitPlannerTest(unittest.TestCase):
+    RACE = {"total_laps": 10, "pit_window_start_lap": 2, "pit_window_end_lap": 9,
+            "track_length_m": 400.0, "track_degradation": 1.0, "mandatory_two_compounds": True,
+            "available_compounds": ["soft", "medium", "hard"]}
+
+    def setUp(self):
+        self.planner = PitPlanner()
+        self.planner.start(self.RACE)
+
+    def obs(self, sit, wear=0.1):
+        return Observation(FRAME, 6.0, 10, "race", wear, situation=sit,
+                           car_state=CarState(0.0, wear, 0, sit.tyre_compound))
+
+    def test_no_pit_without_race_situation(self):
+        self.assertEqual(self.planner.decide(Observation(FRAME, 6.0, 0, "official")), (False, None))
+
+    def test_waits_on_fresh_tyres_early_in_window(self):
+        self.assertEqual(self.planner.decide(self.obs(situation(lap=3))), (False, None))
+
+    def test_forces_stop_at_deadline_on_a_new_compound(self):
+        pit, compound = self.planner.decide(self.obs(situation(lap=8, compound="medium")))
+        self.assertTrue(pit)
+        self.assertNotEqual(compound, "medium")
+        self.assertEqual(self.planner.last_reason, "deadline")
+
+    def test_latches_request_and_compound_until_served(self):
+        first = self.planner.decide(self.obs(situation(lap=8)))
+        again = self.planner.decide(self.obs(situation(lap=8, requested=True, status="approach")))
+        self.assertEqual(first, again)
+        done = self.planner.decide(self.obs(situation(lap=9, served=True, compound=first[1],
+                                                      used=("medium", first[1]), satisfied=True)))
+        self.assertEqual(done, (False, None))
+
+    def test_pits_early_when_tyres_near_the_cliff(self):
+        pit, compound = self.planner.decide(self.obs(situation(lap=4, compound="soft"), wear=0.65))
+        self.assertTrue(pit)
+        self.assertIn(compound, ("medium", "hard"))
+        self.assertEqual(self.planner.last_reason, "wear")
+
+    def test_starting_tyre_matches_default_strategy(self):
+        from participants.tyre_strategy import choose_starting_tyre
+        self.assertEqual(PitPlanner().start(self.RACE), choose_starting_tyre(self.RACE))
+
+    def test_guaranteed_single_stop_across_race_configs(self):
+        """Simulated races: the stop is always served once, on a second compound."""
+        for total, (start, end), wear_per_lap, start_tyre, params in itertools.product(
+                (3, 4, 6, 10), ((2, None), (1, 2), (2, 3), (3, None)), (0.0, 0.05, 0.15, 0.3),
+                ("soft", "medium", "hard"),
+                (StrategyParams(), StrategyParams(deadline_margin_laps=0), StrategyParams(undercut=True))):
+            end = min(end or total - 1, total)
+            if start > end:
+                continue
+            with self.subTest(total=total, window=(start, end), wear=wear_per_lap, tyre=start_tyre):
+                stops, used = self.run_race(total, start, end, wear_per_lap, start_tyre, params)
+                self.assertEqual(stops, 1)
+                self.assertGreaterEqual(len(set(used)), 2)
+
+    def run_race(self, total, start, end, wear_per_lap, tyre, params, ticks_per_lap=40):
+        planner = PitPlanner(params)
+        planner.start({**self.RACE, "total_laps": total, "pit_window_start_lap": start,
+                       "pit_window_end_lap": end})
+        used, stops, wear, queued, served = [tyre], 0, 0.0, None, False
+        for lap in range(1, total + 1):
+            for tick in range(ticks_per_lap):
+                open_ = start <= lap <= end
+                sit = situation(lap=lap, total=total, open_=open_, requested=queued is not None,
+                                served=served, compound=tyre, used=tuple(used),
+                                satisfied=len(set(used)) >= 2, status="approach" if queued else "pending")
+                pit, compound = planner.decide(self.obs(sit, wear), stuck_in_traffic=True)
+                if pit and queued is None:
+                    queued = compound
+                wear = min(1.0, wear + wear_per_lap / ticks_per_lap)
+            # Pit entry sits at the end of the lap; stops are served only inside the window.
+            if queued is not None and start <= lap <= end:
+                stops, tyre, wear, served, queued = stops + 1, queued, 0.0, True, None
+                used.append(tyre)
+        return stops, used
+
+
+class RaceDriverTest(unittest.TestCase):
+    def make(self, base_drive):
+        driver = RaceDriver()
+        driver.base.drive = base_drive
+        driver.base.choose_starting_tyre = lambda info: "medium"
+        driver.choose_starting_tyre(PitPlannerTest.RACE)
+        return driver
+
+    def test_passes_through_solo_and_returns_an_action(self):
+        driver = self.make(lambda obs: Action(0.1, 7.0))
+        action = driver.drive(Observation(FRAME, 7.0, 0, "official"))
+        self.assertEqual((action.steering_rad, action.target_speed_mps, action.pit_request), (0.1, 7.0, False))
+
+    def test_base_policy_crash_keeps_the_car_moving(self):
+        calls = iter([Action(0.05, 6.0)])
+        driver = self.make(lambda obs: next(calls))
+        driver.drive(Observation(FRAME, 6.0, 0, "race"))
+        action = driver.drive(Observation(FRAME, 6.0, 1, "race"))
+        self.assertAlmostEqual(action.target_speed_mps, 4.2)
+        self.assertIn("base_error", driver.last_info)
+
+    def test_planner_crash_still_serves_the_stop(self):
+        driver = self.make(lambda obs: Action(0.0, 7.0))
+        driver.planner.decide = lambda *a, **k: 1 / 0
+        sit = situation(lap=2, compound="soft", used=("soft",))
+        action = driver.drive(Observation(FRAME, 7.0, 0, "race", 0.2, situation=sit))
+        self.assertTrue(action.pit_request)
+        self.assertNotEqual(action.pit_compound, "soft")
+
+    def test_overrides_base_pit_requests_after_the_stop(self):
+        driver = self.make(lambda obs: Action(0.0, 7.0, True, "soft"))
+        sit = situation(lap=6, served=True, used=("medium", "hard"), compound="hard", satisfied=True)
+        action = driver.drive(Observation(FRAME, 7.0, 0, "race", 0.9, situation=sit))
+        self.assertFalse(action.pit_request)
+
+
+if __name__ == "__main__":
+    unittest.main()

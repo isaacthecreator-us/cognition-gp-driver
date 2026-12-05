@@ -1,6 +1,6 @@
-"""Default official entry point for the lightweight contestant starter."""
+"""Default official entry point: vision policy + race-craft + guaranteed pit strategy."""
 
-from participants.worker_policy import Driver
+from participants.race_driver import RaceDriver
 
-Drive = Driver
+Drive = RaceDriver
 drive = Drive()
