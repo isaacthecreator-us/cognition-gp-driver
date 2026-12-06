@@ -33,7 +33,12 @@ UNSTICK_SPEED_MPS = 1.5
 # never sit below STALL_SPEED_MPS for more than STALL_TICKS (20 Hz) outside our own pit stop.
 STALL_SPEED_MPS = 0.4
 STALL_TICKS = 20          # 1 s.
-STALL_PUSH_MPS = 1.5
+STALL_PUSH_MPS = 8.0      # From standstill the sim's throttle is ~1.2 m/s² per m/s of target speed:
+                          # gravel holds 3.8 m/s², so a gentle push never gets out. Ask for full speed.
+RECOVER_MPS = 2.0         # After a stall, keep at least this pace for RECOVER_TICKS back to the road.
+RECOVER_BLIND_MPS = 3.0   # ...and this when the camera sees no road (gravel drag is ~3.8 + 0.55 v m/s²).
+RECOVER_TICKS = 60
+BLIND_STEER_RAD = 0.4     # No road in view: circle toward the side the road was last seen.
 STALL_WIGGLE_TICKS = 60
 # Five track-limit / wall strikes is a black flag (GP1 was lost this way). From two strikes on,
 # corner slower and pass less wide: (corner grip factor, line-offset factor) by strike count.
@@ -101,6 +106,8 @@ class RaceDriver:
         self._last_speed = 0.0
         self._still_ticks = 0
         self._has_moved = False
+        self._recover_ticks = 0
+        self._road_sign = 1.0
         self.stall_pushes = 0
         self.last_info: dict[str, Any] = {}
 
@@ -147,9 +154,21 @@ class RaceDriver:
             self._has_moved = True
         situation = getattr(observation, "situation", None)
         status = str(getattr(situation, "pit_status", "") or "").lower()
-        if (not self._has_moved or observation.phase == "preflight" or v >= STALL_SPEED_MPS
-                or status in BUSY_PIT_STATES):
+        if not self._has_moved or observation.phase == "preflight" or status in BUSY_PIT_STATES:
+            self._still_ticks, self._recover_ticks = 0, 0
+            return steer, speed
+        if v >= STALL_SPEED_MPS:
+            if self._still_ticks >= STALL_TICKS:
+                self._recover_ticks = RECOVER_TICKS  # Just got going again: do not stop at once.
             self._still_ticks = 0
+            if self._recover_ticks > 0:
+                self._recover_ticks -= 1
+                self.last_info["stall_recover"] = self._recover_ticks
+                if speed <= 0.1:  # Planner blind: head for any visible road, else circle back to it.
+                    heading = road_heading(observation.frame)
+                    steer = heading if heading is not None else BLIND_STEER_RAD * self._road_sign
+                    speed = RECOVER_MPS if heading is not None else RECOVER_BLIND_MPS
+                speed = max(speed, RECOVER_MPS)
             return steer, speed
         self._still_ticks += 1
         if self._still_ticks < STALL_TICKS:
@@ -160,10 +179,9 @@ class RaceDriver:
         stuck_for = self._still_ticks - STALL_TICKS
         if speed <= 0.1:  # The planner itself wants to stop: steer for any visible road.
             heading = road_heading(observation.frame)
-            steer = heading if heading is not None else steer
-        if stuck_for >= STALL_WIGGLE_TICKS:  # Pushing but not moving: sweep the wheel to slide off.
-            phase = (stuck_for // 20) % 2
-            steer = 0.4 if phase == 0 else -0.4
+            steer = heading if heading is not None else BLIND_STEER_RAD * self._road_sign
+        if stuck_for >= STALL_WIGGLE_TICKS:  # Pushing but not moving: try the other lock, then back.
+            steer = BLIND_STEER_RAD * self._road_sign * (1 if (stuck_for // 40) % 2 else -1)
         return steer, max(speed, STALL_PUSH_MPS)
 
     def choose_starting_tyre(self, race_info: dict) -> str:
@@ -188,6 +206,8 @@ class RaceDriver:
             steer, speed = self._last_steer, 0.7 * self._last_speed
             self.last_info["base_error"] = repr(error)
 
+        if speed > 0.1 and abs(steer) > 0.02:
+            self._road_sign = math.copysign(1.0, steer)  # Which way the road bent when last seen.
         speed = self._steer_speed_cap(steer, speed)
 
         # 2. Race-craft: only acts when the radar sees cars.

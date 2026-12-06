@@ -414,7 +414,7 @@ class RaceDriverTest(unittest.TestCase):
         for tick in range(2, 120):
             speeds.append(driver.drive(Observation(FRAME, 0.1, tick, "race")).target_speed_mps)
         self.assertEqual(speeds[0], 0.0)                 # Brief stops are allowed...
-        self.assertTrue(all(v >= 1.5 for v in speeds[25:]))  # ...but after ~1 s we always push.
+        self.assertTrue(all(v >= 8.0 for v in speeds[25:]))  # ...but after ~1 s we push hard (gravel).
         self.assertEqual(driver.stall_pushes, 1)
         fresh = self.make(lambda obs: Action(0.0, 0.0))
         for tick in range(40):  # Never moved yet (grid): the watchdog stays out of the way.

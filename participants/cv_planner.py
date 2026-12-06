@@ -16,6 +16,9 @@ _LATERAL_ACCEL = 4.2
 _BRAKING = 3.4
 _REACTION_S = 0.25
 _LATERAL_OFFSET = 0.0  # Shift of the followed line, metres (+ left). Set by race-craft.
+# Keep an offset line this far inside the visible road edge (car half-width 0.155 m + margin).
+_EDGE_KEEP_M = 0.15  # Camera reads the road ~25% narrow (kerbs); a strike needs all wheels out.
+_ROAD_HALF = []  # Half-widths of the road seen in the last frame (strips with both edges in view).
 
 
 @lru_cache(maxsize=4)
@@ -40,6 +43,7 @@ def _centerline(frame: np.ndarray, calibration=()) -> tuple[np.ndarray, np.ndarr
 
     centers = []
     previous = 0.0
+    del _ROAD_HALF[:]
     for strip, in_view in zip(road, visible):
         edges = np.flatnonzero(np.diff(strip, prepend=False, append=False))
         gaps = edges[2::2] - edges[1:-1:2]
@@ -68,6 +72,7 @@ def _centerline(frame: np.ndarray, calibration=()) -> tuple[np.ndarray, np.ndarr
             center = low + _HALF_WIDTH
         else:
             center = (low + high) / 2
+            _ROAD_HALF.append((float(_DISTANCES[len(centers)]), (high - low) / 2))
         if centers and abs(center - previous) > 0.65:
             break
         centers.append(center)
@@ -89,6 +94,17 @@ def _target_speed(x: np.ndarray, y: np.ndarray, current_speed: float) -> float:
     return float(min(_MAX_SPEED, np.min(np.sqrt(limits**2 + 2 * _BRAKING * available))))
 
 
+def _safe_offset(forward: float) -> float:
+    """Race-craft's line offset, clamped to stay inside the narrowest road seen up to the aim point."""
+    if not _LATERAL_OFFSET:
+        return 0.0
+    near = [half for distance, half in _ROAD_HALF if distance <= forward + 1.0]
+    if len(near) < 2:
+        return _LATERAL_OFFSET
+    room = max(0.0, min(near) - _EDGE_KEEP_M)
+    return float(np.clip(_LATERAL_OFFSET, -room, room))
+
+
 class Driver:
     camera_calibration = ()
 
@@ -98,7 +114,7 @@ class Driver:
             return Action(0.0, 0.0)
         lookahead = np.clip(0.90 + 0.16 * observation.speed_mps, 1.0, 1.75)
         forward = min(lookahead, x[-1])
-        lateral = float(np.interp(forward, x, y)) + _LATERAL_OFFSET  # Aim left of centre for + offset.
+        lateral = float(np.interp(forward, x, y)) + _safe_offset(forward)  # Aim left of centre for + offset.
         curvature = 2 * lateral / (forward**2 + lateral**2)
         steer = float(np.clip(math.atan(0.33 * curvature), -0.4, 0.4))
         local_limit = math.sqrt(_LATERAL_ACCEL / max(abs(curvature), 1e-4))
