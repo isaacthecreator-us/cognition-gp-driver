@@ -14,12 +14,32 @@ from typing import Any
 
 from simulation.grand_prix.policy import Action, Observation
 
+from .cv_planner import Driver as CVPlanner
 from .racecraft import RaceCraft, RaceCraftParams
 from .strategy import PitPlanner, StrategyParams
+from .tyre_strategy import choose_starting_tyre as default_starting_tyre
 from .worker_policy import Driver as BaseDriver
 
 RACE_PARAMS_FILE = "race-params.json"
 STRATEGY_PARAMS_FILE = "strategy-params.json"
+# Learned checkpoints the starter worker can load. If none is staged, drive with
+# the weight-free camera planner instead.
+LEARNED_CHECKPOINTS = ("grand-prix.weights.npz", "rookie.weights.npz", "track.weights.npz", "toy.weights.json")
+
+
+class CameraPlannerBase:
+    """The starter's weight-free CV planner, exposed like a loaded base policy."""
+
+    policy = "cv_planner"
+
+    def __init__(self) -> None:
+        self._planner = CVPlanner()
+
+    def choose_starting_tyre(self, race_info: dict) -> str:
+        return default_starting_tyre(race_info)
+
+    def drive(self, observation: Observation) -> Action:
+        return self._planner.drive(observation)
 
 
 class RaceDriver:
@@ -37,8 +57,12 @@ class RaceDriver:
         return self.base.policy
 
     def load(self, weights_dir: Path | None) -> None:
-        self.base.load(weights_dir)
         weights_dir = Path(weights_dir) if weights_dir is not None else None
+        if weights_dir is not None and any((weights_dir / n).is_file() for n in LEARNED_CHECKPOINTS):
+            self.base = BaseDriver()
+            self.base.load(weights_dir)
+        else:
+            self.base = CameraPlannerBase()
         race = weights_dir / RACE_PARAMS_FILE if weights_dir else None
         strategy = weights_dir / STRATEGY_PARAMS_FILE if weights_dir else None
         self.craft = RaceCraft(RaceCraftParams.from_json(race) if race and race.is_file() else None)

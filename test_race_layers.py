@@ -202,6 +202,34 @@ class PitPlannerTest(unittest.TestCase):
         return stops, used
 
 
+class CameraPlannerFallbackTest(unittest.TestCase):
+    def test_no_checkpoint_uses_the_camera_planner(self):
+        from pathlib import Path
+        from tempfile import TemporaryDirectory
+        from participants.race_driver import CameraPlannerBase
+        for weights in (None, "empty"):
+            with TemporaryDirectory() as d:
+                driver = RaceDriver()
+                driver.load(None if weights is None else Path(d))
+                self.assertIsInstance(driver.base, CameraPlannerBase)
+                self.assertIn(driver.choose_starting_tyre(PitPlannerTest.RACE), ("soft", "medium", "hard"))
+                for frame in (np.zeros((240, 320, 3), np.uint8), np.full((240, 320, 3), 120, np.uint8),
+                              np.zeros((16, 16, 3), np.uint8)):
+                    action = driver.drive(Observation(frame, 3.0, 0, "preflight"))
+                    self.assertTrue(np.isfinite(action.steering_rad) and action.target_speed_mps >= 0)
+                self.assertNotIn("base_error", driver.last_info)
+
+    def test_race_params_load_alongside_the_planner(self):
+        import json
+        from pathlib import Path
+        from tempfile import TemporaryDirectory
+        with TemporaryDirectory() as d:
+            Path(d, "race-params.json").write_text(json.dumps({"speed_scale": 0.9}))
+            driver = RaceDriver()
+            driver.load(Path(d))
+            self.assertEqual(driver.craft.params.speed_scale, 0.9)
+
+
 class RaceDriverTest(unittest.TestCase):
     def make(self, base_drive):
         driver = RaceDriver()
