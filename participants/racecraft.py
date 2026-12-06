@@ -110,6 +110,9 @@ class RaceCraftParams:
     squeeze_yield: bool = True  # Side by side into a corner: hold our line and drop back.
     squeeze_drop_mps: float = 0.6
     squeeze_min_speed_mps: float = 1.5
+    follow_braking_mps2: float = 0.0  # >0: brake this gently while a car is close behind us.
+    behind_window_m: float = 5.0
+    behind_hold_ticks: int = 20
 
     @classmethod
     def from_dict(cls, values: dict[str, Any]) -> "RaceCraftParams":
@@ -202,6 +205,7 @@ class RaceCraft:
         self._corner_scale = 1.0
         self._pass_hold = 0
         self._no_shrink = False
+        self._behind_ticks = 0
         self.offset_m = 0.0       # Current line shift handed to the planner (+ left).
 
     def adjust(self, steering_rad: float, target_speed_mps: float, *, speed_mps: float,
@@ -219,6 +223,9 @@ class RaceCraft:
         decision.target_speed_mps = target
 
         cars = parse_radar(opponents)
+        close_behind = any(-self.params.behind_window_m <= c.ahead_m < -0.5 * c.length_m and abs(c.left_m) < 1.5
+                           for c in cars)
+        self._behind_ticks = self.params.behind_hold_ticks if close_behind else max(0, self._behind_ticks - 1)
         speed = max(_finite(speed_mps), 0.0)
         own_width = DEFAULT_CAR_WIDTH_M
 
@@ -372,6 +379,14 @@ class RaceCraft:
         decision.target_speed_mps = max(0.0, target)
         decision.mode = mode
         return decision
+
+    @property
+    def planner_braking(self) -> float:
+        """Braking for the camera planner: gentler and earlier while a car is close behind."""
+        p = self.params
+        if p.follow_braking_mps2 > 0 and self._behind_ticks > 0:
+            return min(p.planner_braking, p.follow_braking_mps2)
+        return p.planner_braking
 
     def _update_offset(self, want: float | None) -> None:
         p = self.params

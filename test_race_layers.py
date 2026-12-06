@@ -134,6 +134,19 @@ class RaceCraftTest(unittest.TestCase):
         self.assertNotIn("squeeze-yield", d.notes)
         self.assertGreater(d.lateral_offset_m, held)
 
+    def test_brakes_gently_with_a_car_close_behind(self):
+        craft = RaceCraft(RaceCraftParams(planner_braking=10.0, follow_braking_mps2=6.0, behind_hold_ticks=3))
+        self.assertEqual(craft.planner_braking, 10.0)
+        craft.adjust(0.0, 8.0, speed_mps=7.0, opponents=[car(-2.0, -0.5, closing=1.0)], situation=None)
+        self.assertEqual(craft.planner_braking, 6.0)
+        for _ in range(3):  # Holds briefly after the car drops away, then back to normal.
+            craft.adjust(0.0, 8.0, speed_mps=7.0, opponents=[], situation=None)
+        self.assertEqual(craft.planner_braking, 10.0)
+        far = RaceCraft(RaceCraftParams(planner_braking=10.0, follow_braking_mps2=6.0))
+        far.adjust(0.0, 8.0, speed_mps=7.0, opponents=[car(-8.0, 0.0)], situation=None)
+        self.assertEqual(far.planner_braking, 10.0)  # Too far back to matter.
+        self.assertEqual(RaceCraft(RaceCraftParams(planner_braking=10.0)).planner_braking, 10.0)
+
     def test_holds_line_while_pitting(self):
         d = self.adjust(cars=[car(3.0, 0.1, closing=1.0)], sit=situation(requested=True))
         self.assertNotIn("overtake", d.notes)
