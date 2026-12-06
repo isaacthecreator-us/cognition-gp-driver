@@ -130,6 +130,10 @@ class PitPlanner:
         if situation is None:  # Solo practice / qualifying: no pit simulation.
             self.last_reason = "no-situation"
             return False, None
+        if _get(situation, "pit_status", None) == "not_required":  # Time trials: never pit.
+            self.latched_compound = None
+            self.last_reason = "not-required"
+            return False, None
 
         owed = self.stop_owed(situation)
         if not owed:

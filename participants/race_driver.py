@@ -30,6 +30,8 @@ LEARNED_CHECKPOINTS = ("grand-prix.weights.npz", "rookie.weights.npz", "track.we
 
 UNSTICK_SPEED_MPS = 1.5
 UNSTICK_GAIN = 0.35
+WHEELBASE_M = 0.33
+MIN_CORNER_SPEED_MPS = 1.5
 
 
 def road_heading(frame) -> float | None:
@@ -111,6 +113,21 @@ class RaceDriver:
         cv_planner_module._BRAKING = self.craft.params.planner_braking
         cv_planner_module._REACTION_S = self.craft.params.planner_reaction_s
         self.planner = PitPlanner(StrategyParams.from_json(strategy) if strategy and strategy.is_file() else None)
+        self._warm_up()
+
+    def _warm_up(self) -> None:
+        """Run the vision path once on official-size frames so the first real step is not slow."""
+        import numpy as np
+
+        frame = np.zeros((240, 320, 3), np.uint8)
+        frame[:] = (90, 140, 200)
+        frame[120:] = (96, 96, 96)  # Grey road across the lower half.
+        try:
+            for _ in range(3):
+                self.base.drive(Observation(frame, 0.0, 0, "preflight"))
+                road_heading(frame)
+        except Exception:  # noqa: BLE001 - warm-up must never block loading.
+            pass
 
     def choose_starting_tyre(self, race_info: dict) -> str:
         self.base.choose_starting_tyre(race_info)  # Lets the base policy record track length.
@@ -127,6 +144,8 @@ class RaceDriver:
         except Exception as error:  # noqa: BLE001 - a missed step is worse than a slow one.
             steer, speed = self._last_steer, 0.7 * self._last_speed
             self.last_info["base_error"] = repr(error)
+
+        speed = self._steer_speed_cap(steer, speed)
 
         # 2. Race-craft: only acts when the radar sees cars.
         mode = "solo"
@@ -154,11 +173,20 @@ class RaceDriver:
         self.last_info.update(mode=mode, pit_reason=self.planner.last_reason)
         return Action(steer, speed, bool(pit), compound if pit else None)
 
+    def _steer_speed_cap(self, steer: float, speed: float) -> float:
+        limit = self.craft.params.steer_lateral_limit
+        if limit <= 0 or not math.isfinite(steer) or abs(steer) < 0.02:
+            return speed
+        cap = math.sqrt(limit * WHEELBASE_M / abs(math.tan(steer)))
+        return min(speed, max(cap, MIN_CORNER_SPEED_MPS))
+
     @staticmethod
     def _emergency_pit(observation: Observation) -> tuple[bool, str | None]:
         """Planner crashed: still serve the mandatory stop on a different compound."""
         situation = getattr(observation, "situation", None)
         if situation is None or getattr(situation, "mandatory_stop_served", True):
+            return False, None
+        if getattr(situation, "pit_status", None) == "not_required":
             return False, None
         used = tuple(getattr(situation, "compounds_used", ()) or ())
         current = getattr(situation, "tyre_compound", "medium")

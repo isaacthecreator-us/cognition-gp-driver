@@ -281,6 +281,33 @@ class RaceDriverTest(unittest.TestCase):
         self.assertAlmostEqual(action.target_speed_mps, 4.2)
         self.assertIn("base_error", driver.last_info)
 
+    def test_time_trial_never_pits(self):
+        # GP1 practice: a 1-lap session with pit_status "not_required" still forced a stop.
+        for total in (1, 2, 10):
+            for lap in range(1, total + 1):
+                for used, satisfied in (((("soft",)), False), (("soft", "medium"), True)):
+                    sit = situation(lap, total, status="not_required", compound="soft", used=used,
+                                    satisfied=satisfied, requested=False)
+                    driver = RaceDriver()
+                    driver.choose_starting_tyre(PitPlannerTest.RACE)
+                    action = driver.drive(Observation(FRAME, 5.0, lap, "practice", situation=sit))
+                    self.assertFalse(action.pit_request, (total, lap, used))
+                    self.assertEqual(driver._emergency_pit(Observation(FRAME, 5.0, 0, "practice", situation=sit)),
+                                     (False, None))
+
+    def test_steering_speed_cap(self):
+        import math
+        driver = RaceDriver()
+        self.assertEqual(driver._steer_speed_cap(0.19, 6.0), 6.0)  # Off by default.
+        driver.craft.params.steer_lateral_limit = 8.0
+        cap = driver._steer_speed_cap(0.19, 8.0)
+        self.assertAlmostEqual(cap, math.sqrt(8.0 * 0.33 / math.tan(0.19)))
+        self.assertLess(cap, 5.34)                                  # GP1 corner exit was 5.34 m/s.
+        self.assertEqual(driver._steer_speed_cap(-0.19, 8.0), cap)  # Symmetric.
+        self.assertEqual(driver._steer_speed_cap(0.01, 8.0), 8.0)   # Straights untouched.
+        self.assertEqual(driver._steer_speed_cap(0.4, 3.0), max(1.5, min(3.0, math.sqrt(8 * 0.33 / math.tan(0.4)))))
+        self.assertEqual(driver._steer_speed_cap(0.19, 2.0), 2.0)   # Never raises speed.
+
     def test_planner_crash_still_serves_the_stop(self):
         driver = self.make(lambda obs: Action(0.0, 7.0))
         driver.planner.decide = lambda *a, **k: 1 / 0

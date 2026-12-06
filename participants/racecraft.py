@@ -52,6 +52,10 @@ class RaceCraftParams:
     planner_lateral_accel: float = 4.2
     planner_braking: float = 3.4
     planner_reaction_s: float = 0.25
+    # Cap speed by the steering actually commanded: v <= sqrt(limit * wheelbase / tan|steer|).
+    # Bounds real sideways force on corner exits, where the official tyre model slides wide.
+    # 0 disables it.
+    steer_lateral_limit: float = 0.0
 
     # Following: keep at least this time gap to an aligned car ahead.
     follow_gap_s: float = 0.32
