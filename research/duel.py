@@ -45,6 +45,7 @@ class Scenario:
     opponent_scale: float  # Opponent speed-profile multiplier.
     opponent_lat: float = 10.0
     description: str = ""
+    erratic: bool = False  # Random sudden braking and weaving, like a struggling back-marker.
 
 
 SCENARIOS = {
@@ -54,6 +55,8 @@ SCENARIOS = {
         Scenario("faster_ahead", 4.0, 0.0, 0.0, 1.0, description="Faster car starts 4 m ahead and pulls away; we follow."),
         Scenario("slower_ahead", 5.0, 0.0, 0.0, 0.65, description="Slower car 5 m ahead: we should catch and pass it."),
         Scenario("slower_behind", -3.0, 0.0, 0.0, 0.65, description="Slower car behind: we should pull away."),
+        Scenario("erratic_ahead", 5.0, 0.0, 0.0, 0.65, erratic=True,
+                 description="Slow back-marker ahead that brakes hard and weaves at random: we must not rear-end it."),
     )
 }
 
@@ -65,21 +68,45 @@ def _project(geometry: TrackGeometry, x: float, y: float):
 class Opponent:
     """Map-aware rival. Moves to a passing line when it is right behind us."""
 
-    def __init__(self, track: str, scenario: Scenario, geometry: TrackGeometry):
+    def __init__(self, track: str, scenario: Scenario, geometry: TrackGeometry, seed: int = 0, dt: float = 0.05):
         self.teacher = MapTeacher(track, lat=scenario.opponent_lat, brake=6.0, speed_scale=scenario.opponent_scale)
         self.geometry = geometry
         self.base_xy = self.teacher.xy.copy()
         self.offset = 0.0
+        self.erratic = scenario.erratic
+        self.rng = np.random.default_rng(1000 + seed)
+        self.dt = dt
+        self.brake_left = 0.0    # Seconds left in a sudden slow-down.
+        self.brake_to = 1.0      # Speed fraction during it.
+        self.wander = 0.0        # Lateral offset it drifts towards.
+        self.wander_left = 0.0
+
+    def _erratic(self) -> tuple[float, float]:
+        """Return (speed fraction, lateral goal) for a back-marker that brakes and weaves at random."""
+        if self.brake_left > 0:
+            self.brake_left -= self.dt
+        elif self.rng.random() < self.dt / 6.0:  # About one sudden slow-down every 6 s.
+            self.brake_left = float(self.rng.uniform(0.5, 2.0))
+            self.brake_to = float(self.rng.uniform(0.15, 0.6))
+        self.wander_left -= self.dt
+        if self.wander_left <= 0:
+            self.wander = float(self.rng.uniform(-0.6, 0.6))
+            self.wander_left = float(self.rng.uniform(1.0, 4.0))
+        return (self.brake_to if self.brake_left > 0 else 1.0), self.wander
 
     def act(self, x, y, yaw, speed, rival_xy) -> Action:
         me = self.geometry.project(x, y)
         them = self.geometry.project(*rival_xy)
         gap = (them.s_m - me.s_m + self.geometry.length_m / 2) % self.geometry.length_m - self.geometry.length_m / 2
-        want = 0.0
-        if 0.0 < gap < 4.0:  # We are close behind the rival: pick the side away from it.
+        want, frac = 0.0, 1.0
+        if self.erratic:
+            frac, want = self._erratic()
+        elif 0.0 < gap < 4.0:  # We are close behind the rival: pick the side away from it.
             want = -0.5 if them.lateral_m > 0 else 0.5
         self.offset += float(np.clip(want - self.offset, -0.03, 0.03))
         target = self.teacher.act(x - (-math.sin(yaw)) * self.offset, y - math.cos(yaw) * self.offset, yaw, speed)
+        if frac < 1.0:
+            target = Action(target.steering_rad, target.target_speed_mps * frac)
         if 0.0 < gap < 1.2 and abs(them.lateral_m - me.lateral_m) < CAR_WIDTH_M + 0.1:
             target = Action(target.steering_rad, min(target.target_speed_mps, max(0.0, speed - 1.0)))
         return target
@@ -125,7 +152,8 @@ def run_duel(driver, track: str, scenario: Scenario, *, laps: int = 2, seed: int
     s0 = geometry.project(start[0], start[1]).s_m
     ours = geometry.point_at(s0, scenario.our_lateral_m)
     theirs = geometry.point_at(s0 + scenario.gap_m, scenario.lateral_m)
-    opponent = Opponent(name, scenario, geometry)
+    opponent = Opponent(name, scenario, geometry, seed=seed,
+                        dt=config.control_interval_steps() * config.physics_timestep_s)
     history = FrameHistory()
     interval = config.control_interval_steps()
     params = None
