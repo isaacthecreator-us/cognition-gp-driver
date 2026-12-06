@@ -170,3 +170,26 @@ class SimRunnerTest(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+def test_factory_scoring_puts_safety_first():
+    from research import factory
+    lap = {"kind": "lap", "track": "Spa"}
+    duel = {"kind": "duel", "track": "Spa", "scenario": "faster_behind"}
+    clean = factory.score([(lap, {"valid": True, "lap_time_s": 85.0, "track_limits": 0}),
+                           (duel, {"reason": "finished", "our_track_limits": 0})])
+    crash = factory.score([(lap, {"valid": True, "lap_time_s": 80.0, "track_limits": 0}),
+                           (duel, {"reason": "collision", "our_track_limits": 0})])
+    assert clean["eligible"] and not crash["eligible"]
+    assert clean["score"] < crash["score"]
+
+
+def test_factory_mutations_stay_in_range():
+    import random
+    from research import factory
+    rng = random.Random(1)
+    for _ in range(200):
+        child = factory.mutate({"follow_braking_mps2": 6.0}, rng)
+        for key, value in child.items():
+            lo, hi = factory.SEARCH_SPACE[key]
+            assert lo <= value <= hi
