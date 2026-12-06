@@ -50,6 +50,8 @@ class RaceCraftParams:
     # 6.8 m/s and 4.2 m/s^2 are the planner's own defaults.
     planner_max_speed_mps: float = 6.8
     planner_lateral_accel: float = 4.2
+    planner_braking: float = 3.4
+    planner_reaction_s: float = 0.25
 
     # Following: keep at least this time gap to an aligned car ahead.
     follow_gap_s: float = 0.32
