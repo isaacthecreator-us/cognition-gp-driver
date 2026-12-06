@@ -90,6 +90,34 @@ class RaceCraftTest(unittest.TestCase):
         self.assertIn("defend", d.notes)
         self.assertLess(d.steering_rad, 0.0)
 
+    def test_moves_freely_when_no_stop_is_required(self):
+        # GP1 telemetry: pit_status "not_required" silently disabled every lateral move.
+        for status in ("not_required", "complete", "pending", ""):
+            d = RaceCraft().adjust(0.0, 8.0, speed_mps=6.0, opponents=[car(3.0, 0.1, closing=1.0)],
+                                   situation=situation(status=status))
+            self.assertIn("overtake", d.notes, status)
+        for status in ("approach", "entering", "serving", "exiting", "merging"):
+            d = RaceCraft().adjust(0.0, 8.0, speed_mps=6.0, opponents=[car(3.0, 0.1, closing=1.0)],
+                                   situation=situation(status=status))
+            self.assertNotIn("overtake", d.notes, status)
+
+    def test_passing_line_moves_over_and_comes_back(self):
+        craft = RaceCraft(RaceCraftParams(pass_offset_m=0.45))
+        slow = [car(2.0, 0.0, closing=0.5)]
+        for _ in range(40):
+            d = craft.adjust(0.0, 8.0, speed_mps=6.0, opponents=slow, situation=situation(status="not_required"))
+        self.assertIn("passing-line", d.notes)
+        self.assertAlmostEqual(abs(d.lateral_offset_m), 0.45)
+        for _ in range(200):
+            d = craft.adjust(0.0, 8.0, speed_mps=6.0, opponents=[], situation=situation(status="not_required"))
+        self.assertEqual(d.lateral_offset_m, 0.0)
+        side = RaceCraft(RaceCraftParams(pass_offset_m=0.45))
+        for _ in range(40):
+            d = side.adjust(0.0, 8.0, speed_mps=6.0, opponents=[car(0.0, 0.5)], situation=None)
+        self.assertIn("make-room", d.notes)
+        self.assertLess(d.lateral_offset_m, -0.4)  # Car on our left: move right.
+        self.assertEqual(RaceCraft().adjust(0.0, 8.0, speed_mps=6.0, opponents=slow).lateral_offset_m, 0.0)
+
     def test_holds_line_while_pitting(self):
         d = self.adjust(cars=[car(3.0, 0.1, closing=1.0)], sit=situation(requested=True))
         self.assertNotIn("overtake", d.notes)
@@ -232,6 +260,23 @@ class CameraPlannerFallbackTest(unittest.TestCase):
         self.assertEqual(base.drive(Observation(frame, 0.0, 0, "preflight")).target_speed_mps, 0.0)
         grass = np.full((240, 320, 3), (60, 140, 60), np.uint8)
         self.assertEqual(base.drive(Observation(grass, 0.0, 10, "race")).target_speed_mps, 0.0)
+
+    def test_lateral_offset_steers_toward_its_side(self):
+        from participants import cv_planner
+        frame = np.zeros((240, 320, 3), np.uint8)
+        frame[:] = (90, 140, 200)
+        frame[120:] = (60, 140, 60)
+        frame[120:, 60:260] = (100, 100, 100)  # Straight road ahead, centred.
+        obs = Observation(frame, 4.0, 1, "race")
+        try:
+            steers = {}
+            for offset in (-0.4, 0.0, 0.4):
+                cv_planner._LATERAL_OFFSET = offset
+                steers[offset] = cv_planner.Driver().drive(obs).steering_rad
+        finally:
+            cv_planner._LATERAL_OFFSET = 0.0
+        self.assertGreater(steers[0.4], steers[0.0])   # + offset = aim left = steer left.
+        self.assertLess(steers[-0.4], steers[0.0])
 
     def test_planner_limits_come_from_race_params(self):
         import json

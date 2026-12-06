@@ -33,7 +33,8 @@ DEFAULT_CAR_LENGTH_M = 0.58  # Fallbacks when the radar omits chassis size.
 DEFAULT_CAR_WIDTH_M = 0.31
 
 # Pit states during which the car should hold its line (no lateral moves).
-QUIET_PIT_STATES = {"", "none", "idle", "pending", "served", "done", "complete", "completed", "available"}
+# Pit phases seen in official telemetry; lateral moves stay off only while in them.
+BUSY_PIT_STATES = {"approach", "entering", "serving", "exiting", "merging", "in_pit", "pitting"}
 
 
 @dataclass
@@ -97,6 +98,14 @@ class RaceCraftParams:
 
     # Back off aggression when damaged.
     cautious_damage: float = 0.5
+    # Passing line: shift the planner's whole line sideways (metres, + left) to pass a
+    # slower car or make room for one alongside. 0 disables it.
+    pass_offset_m: float = 0.0
+    pass_trigger_m: float = 5.0      # Start moving over when this close behind a blocker.
+    pass_offset_rate_m: float = 0.02  # Line shift per tick (20 Hz -> 0.4 m/s sideways).
+    pass_hold_ticks: int = 30         # Keep the line this long after the last reason to.
+    make_room_rate_m: float = 0.06    # Faster line shift when a car is beside us.
+    pass_corner_steer_rad: float = 0.2  # Shift shrinks with steering (to 30% at this angle).
 
     @classmethod
     def from_dict(cls, values: dict[str, Any]) -> "RaceCraftParams":
@@ -171,6 +180,7 @@ class RaceCraftDecision:
     target_speed_mps: float
     mode: str = "solo"
     notes: list[str] = field(default_factory=list)
+    lateral_offset_m: float = 0.0
 
 
 class RaceCraft:
@@ -183,6 +193,11 @@ class RaceCraft:
     def reset(self) -> None:
         self._side = 0.0          # Chosen overtaking side: +1 left, -1 right.
         self._side_ticks = 0
+        self._pass_side = 0.0     # Passing-line side: +1 left, -1 right.
+        self._fast = False
+        self._corner_scale = 1.0
+        self._pass_hold = 0
+        self.offset_m = 0.0       # Current line shift handed to the planner (+ left).
 
     def adjust(self, steering_rad: float, target_speed_mps: float, *, speed_mps: float,
                opponents: Iterable[Any] | None = None, situation: Any = None,
@@ -212,7 +227,9 @@ class RaceCraft:
 
         if not cars:
             self._decay_side()
+            self._update_offset(None)
             decision.target_speed_mps = target
+            decision.lateral_offset_m = self.offset_m
             return decision
 
         damage = _finite(_get(car_state, "damage_fraction", 0.0)) if car_state is not None else 0.0
@@ -301,12 +318,56 @@ class RaceCraft:
                     decision.notes.append("defend")
                     mode = "defend"
 
+        # 4. Passing line: actually move over, and hold it, instead of a one-tick nudge.
+        # Full shift on straights only; in corners a shifted line runs off the outside.
+        self._corner_scale = max(0.3, 1.0 - abs(steer) / p.pass_corner_steer_rad) if p.pass_corner_steer_rad > 0 else 1.0
+        want = None
+        if p.pass_offset_m > 0 and lateral_allowed:
+            if leader is not None and not cautious and leader.ahead_m - leader.length_m <= p.pass_trigger_m \
+                    and ("follow" in decision.notes or leader.closing_mps > 0.05):
+                if self._pass_side == 0.0:
+                    self._pass_side = (-math.copysign(1.0, leader.left_m) if abs(leader.left_m) > 0.05 else 1.0)
+                want = self._pass_side
+                decision.notes.append("passing-line")
+            close = [c for c in cars if -2.0 * c.length_m <= c.ahead_m <= p.pass_trigger_m and abs(c.left_m) < 1.2]
+            # Beside us, or overlapping from just behind: make room early and fast.
+            beside = [c for c in cars if -2.0 * c.length_m <= c.ahead_m <= c.length_m and abs(c.left_m) < 0.9]
+            self._fast = bool(beside)
+            if beside:
+                car = min(beside, key=lambda c: abs(c.left_m))
+                side = -math.copysign(1.0, car.left_m) if car.left_m else (self._pass_side or 1.0)
+                if want is None or side != want:
+                    self._pass_side, want = side, side
+                decision.notes.append("make-room")
+            if want is not None:
+                self._pass_hold = p.pass_hold_ticks
+            elif close and self._pass_side:
+                want = self._pass_side  # Still next to or just behind the car: keep the line.
+        self._update_offset(want)
+        decision.lateral_offset_m = self.offset_m
+
         if "overtake" not in decision.notes:
             self._decay_side()
         decision.steering_rad = max(-p.max_steer_rad, min(p.max_steer_rad, steer + steer_bias))
         decision.target_speed_mps = max(0.0, target)
         decision.mode = mode
         return decision
+
+    def _update_offset(self, want: float | None) -> None:
+        p = self.params
+        if want is None:
+            if self._pass_hold > 0:
+                self._pass_hold -= 1
+                want = self._pass_side
+            else:
+                self._pass_side = 0.0
+                want = 0.0
+        goal = want * p.pass_offset_m * self._corner_scale
+        rate = p.make_room_rate_m if self._fast else p.pass_offset_rate_m
+        self._fast = False
+        self._corner_scale = 1.0
+        step = max(-rate, min(rate, goal - self.offset_m))
+        self.offset_m += step
 
     def _decay_side(self) -> None:
         if self._side_ticks > 0:
@@ -319,6 +380,6 @@ class RaceCraft:
         if situation is None:
             return False
         if _get(situation, "pit_requested", False):
-            return True
+            return True  # Heading for the pit entry: hold the line.
         status = str(_get(situation, "pit_status", "") or "").lower()
-        return status not in QUIET_PIT_STATES
+        return status in BUSY_PIT_STATES

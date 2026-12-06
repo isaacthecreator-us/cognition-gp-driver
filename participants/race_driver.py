@@ -136,6 +136,7 @@ class RaceDriver:
 
     def drive(self, observation: Observation) -> Action:
         # 1. Base vision policy. If it fails, hold the last command at reduced speed.
+        cv_planner_module._LATERAL_OFFSET = self.craft.offset_m  # Race-craft's line from the last tick.
         try:
             base = self.base.drive(observation)
             steer, speed = float(base.steering_rad), float(base.target_speed_mps)

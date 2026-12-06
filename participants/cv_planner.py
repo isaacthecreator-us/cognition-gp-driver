@@ -15,6 +15,7 @@ _MAX_SPEED = 6.8
 _LATERAL_ACCEL = 4.2
 _BRAKING = 3.4
 _REACTION_S = 0.25
+_LATERAL_OFFSET = 0.0  # Shift of the followed line, metres (+ left). Set by race-craft.
 
 
 @lru_cache(maxsize=4)
@@ -97,7 +98,7 @@ class Driver:
             return Action(0.0, 0.0)
         lookahead = np.clip(0.90 + 0.16 * observation.speed_mps, 1.0, 1.75)
         forward = min(lookahead, x[-1])
-        lateral = float(np.interp(forward, x, y))
+        lateral = float(np.interp(forward, x, y)) + _LATERAL_OFFSET  # Aim left of centre for + offset.
         curvature = 2 * lateral / (forward**2 + lateral**2)
         steer = float(np.clip(math.atan(0.33 * curvature), -0.4, 0.4))
         local_limit = math.sqrt(_LATERAL_ACCEL / max(abs(curvature), 1e-4))
