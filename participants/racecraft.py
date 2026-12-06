@@ -117,6 +117,7 @@ class RaceCraftParams:
     backmarker_closing_mps: float = 1.0
     backmarker_band_m: float = 0.0
     backmarker_range_m: float = 8.0
+    backmarker_min_gap_m: float = 0.0  # Wide band only while the clear gap is above this (then finish the pass).
     stop_decel_mps2: float = 0.0
     stop_margin_m: float = 0.4
     # Early pass on a back-marker: start moving to the open side this far back (0: use
@@ -292,6 +293,7 @@ class RaceCraft:
         def backmarker(car: Car) -> bool:
             return (p.backmarker_band_m > 0 and car.closing_mps > p.backmarker_closing_mps
                     and car.ahead_m - car.length_m <= p.backmarker_range_m
+                    and car.ahead_m - car.length_m > p.backmarker_min_gap_m
                     and abs(car.left_m) < p.backmarker_band_m)
 
         blockers = sorted((c for c in ahead if overlaps(c) or backmarker(c)), key=lambda c: c.ahead_m)
