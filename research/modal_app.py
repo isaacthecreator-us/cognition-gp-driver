@@ -47,7 +47,9 @@ image = (
                  "libxcursor1", "libxinerama1", "libfontconfig1", "libasound2", "libpulse0")
     .pip_install("numpy>=1.26,<3", "pillow")
     .pip_install("torch==2.6.0", index_url="https://download.pytorch.org/whl/cu124")
-    # TODO(scoring): add the simulator's Python deps from its SETUP.md here.
+    # Public time-trial simulator (`gp-sim lap`) used by `evaluate`.
+    .pip_install("cognition-grand-prix-sim @ git+https://github.com/Zakee47/cognition-grand-prix-sim.git")
+    # TODO(scoring): add the scoring checkout's Python deps from its SETUP.md here.
     .env({"PYTHONPATH": f"{STARTER}:{SCORING}", "OPENBLAS_NUM_THREADS": "1", "OMP_NUM_THREADS": "1"})
     .add_local_dir(REPO, remote_path=str(STARTER),
                    ignore=[".git", ".venv", "**/__pycache__", "*.npz", "weights", "toy.weights.json"])
@@ -137,10 +139,8 @@ def evaluate(job: dict) -> dict:
     from research.sim_runner import run_time_trial
 
     volume.reload()
-    scoring = _ensure_scoring()
     weights = job.get("weights")
-    result = run_time_trial(scoring=scoring, python=sys.executable, starter=STARTER,
-                            weights=Path(weights) if weights else None, track=job["track"],
+    result = run_time_trial(starter=STARTER, weights=Path(weights) if weights else None, track=job["track"],
                             candidate_id=job["candidate_id"], run=job["run"], workdir=Path("/tmp/tt"),
                             entry_point=job.get("entry_point", "driver:Drive"))
     return asdict(result)

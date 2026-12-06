@@ -7,7 +7,7 @@ The submitted driver never imports it.
 | --- | --- |
 | `experiments.py` | Recipes and the search space, the gated fitness score, the JSONL ledger, random-search proposals |
 | `researcher.py` | The AI researcher: an LLM behind any OpenAI-compatible endpoint proposes the next recipes and explains why. Falls back to random search if it is missing or replies badly |
-| `sim_runner.py` | Runs one time trial in the scoring simulator and parses the result |
+| `sim_runner.py` | Runs one `gp-sim lap` time trial in the [public simulator](https://github.com/Zakee47/cognition-grand-prix-sim) and parses its JSON |
 | `latency.py` | Measures the driver's per-action compute time (p50/p95/max) |
 | `modal_app.py` | The Modal app: data generation, H100 training, parallel time trials, the orchestrator |
 | `test_research.py` | Tests for the logic above: `python -m unittest research.test_research` |
@@ -17,7 +17,8 @@ The submitted driver never imports it.
 1. The researcher reads the leaderboard and proposes `--per-round` recipes.
 2. `generate_data` renders Godot shards on CPU for each training track, cached by data settings.
 3. `fit` trains each recipe on its own H100, using only Spielberg, Spa and Silverstone.
-4. `evaluate` runs every recipe × all 4 tracks × `--runs-per-track` as separate CPU time trials, all at once.
+4. `evaluate` runs every recipe × all 4 tracks × `--runs-per-track` as separate CPU time trials, all at once,
+   with `gp-sim lap --track <track> --policy . --weights-dir <dir>` (seeded by run index).
 5. `latency` benchmarks each recipe.
 6. Fitness is the sum of mean lap times per track; a run without a valid lap costs 160 s.
    A recipe only counts if it laps held-out Zandvoort cleanly in at least half its runs
@@ -32,7 +33,14 @@ pip install modal
 modal setup
 ```
 
-Upload the scoring checkout to the Volume (needs access to `Zakee47/cognition-grand-prix`):
+Time trials use the public simulator, which the Modal image installs. To run them locally:
+
+```bash
+pip install git+https://github.com/Zakee47/cognition-grand-prix-sim.git
+gp-sim lap --track Spielberg --policy . --weights-dir weights
+```
+
+Data generation and training still render Godot shards from the scoring checkout. Upload it to the Volume (needs access to `Zakee47/cognition-grand-prix`):
 
 ```bash
 tar czf scoring.tar.gz -C /path/to/cognition-grand-prix .
@@ -71,7 +79,5 @@ The best candidate's weights are in the Volume at `runs/<id>/weights/`, ready to
 ## Still to confirm once we have the scoring checkout
 
 - The simulator's Python dependencies: add them to the image in `modal_app.py` (marked `TODO(scoring)`).
-- The time-trial result JSON: lap-time field names in `sim_runner.LAP_TIME_KEYS`.
-- Whether the time trial takes a seed. For now, repeated runs only differ by the simulator's own randomness.
 - The radar sign conventions in `participants/racecraft.py`.
 - GPU and CPU prices in `modal_app.PRICE_PER_HOUR` (from modal.com/pricing).
