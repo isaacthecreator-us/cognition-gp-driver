@@ -8,9 +8,13 @@ These let the research loop ship tuned rules with the weights, no code change.
 
 from __future__ import annotations
 
+import gc
 import math
 from pathlib import Path
 from typing import Any
+
+import numpy as np
+import numpy.ma  # noqa: F401 - np.median/np.percentile import it lazily on first use.
 
 from simulation.grand_prix.policy import Action, Observation
 
@@ -54,8 +58,6 @@ def road_heading(frame) -> float | None:
 
     Uses the planner's own grey-road colour test; far rows weigh more than near ones.
     """
-    import numpy as np
-
     if frame is None or getattr(frame, "ndim", 0) != 3 or frame.shape[2] != 3:
         return None
     height, width = frame.shape[:2]
@@ -137,21 +139,76 @@ class RaceDriver:
         cv_planner_module._REACTION_S = self.craft.params.planner_reaction_s
         self.planner = PitPlanner(StrategyParams.from_json(strategy) if strategy and strategy.is_file() else None)
         self._warm_up()
-        cv_planner_module.reset_road_memory()  # Warm-up frames must not teach the road width.
+        self._reset_race_state()  # Warm-up must leave no trace in the race.
+        # Everything loaded so far lives for the whole run: move it out of the garbage
+        # collector's reach so a full collection never has to walk it mid-session.
+        gc.collect()
+        gc.freeze()
 
     def _warm_up(self) -> None:
-        """Run the vision path once on official-size frames so the first real step is not slow."""
-        import numpy as np
+        """Run every per-tick path once before the first real step, so no first-call cost
+        (lazy imports, NumPy dispatch caches, rarely used branches) can land mid-session.
 
-        frame = np.zeros((240, 320, 3), np.uint8)
-        frame[:] = (90, 140, 200)
-        frame[120:] = (96, 96, 96)  # Grey road across the lower half.
+        Covers: the vision planner, road_heading, race-craft with cars around, pit strategy
+        with a race situation, the stall watchdog push and its recovery hold.
+        """
+        sky = np.zeros((240, 320, 3), np.uint8)
+        sky[:] = (90, 140, 200)
+        road = sky.copy()
+        road[120:] = (40, 120, 40)  # Grass below the horizon ...
+        rows = np.arange(120, 240)[:, None]
+        half = 20 + (rows - 120) * 1.1  # ... and a grey road narrowing to the horizon,
+        cols = np.arange(320)[None, :]
+        road[120:][np.abs(cols - 160) < half] = (96, 96, 96)  # so both edges are in view.
+        grass = np.zeros_like(sky)
+        grass[:] = (40, 120, 40)  # No road: blind recovery path.
+        try:
+            from simulation.grand_prix.policy import CarState, OpponentReading, RaceSituation
+
+            situation = RaceSituation(
+                position=2, lap=1, total_laps=10, gap_ahead_m=3.0, gap_behind_m=3.0,
+                grip_fraction=0.9, pit_window_open=True, pit_status="required",
+                pit_requested=False, mandatory_stop_served=False,
+            )
+            cars = (
+                OpponentReading(valid=True, range_m=3.0, longitudinal_m=3.0, lateral_m=0.1,
+                                track_gap_m=3.0, closing_speed_mps=1.0, track_closing_speed_mps=1.0),
+                OpponentReading(valid=True, range_m=2.0, longitudinal_m=-2.0, lateral_m=-0.3,
+                                track_gap_m=-2.0, closing_speed_mps=-0.5, track_closing_speed_mps=-0.5),
+            )
+            car_state = CarState(track_limit_strikes=2)
+        except Exception:  # noqa: BLE001 - older simulators: warm the simple paths only.
+            situation, cars, car_state = None, (), None
         try:
             for _ in range(3):
-                self.base.drive(Observation(frame, 0.0, 0, "preflight"))
-                road_heading(frame)
+                self.base.drive(Observation(road, 0.0, 0, "preflight"))
+                road_heading(road)
+                road_heading(grass)
+            tick = 0
+            # Moving, then stopped long enough for the watchdog to push, then moving again.
+            for speed, frame in [(5.0, road)] * 5 + [(0.0, grass)] * (STALL_TICKS + 3) + [(3.0, grass)] * 3:
+                tick += 1
+                self.drive(Observation(frame, speed, tick, "race", situation=situation,
+                                       opponents=cars, car_state=car_state))
         except Exception:  # noqa: BLE001 - warm-up must never block loading.
             pass
+
+    def _reset_race_state(self) -> None:
+        self.craft.reset()
+        self.planner.reset()
+        if hasattr(self.base, "unstick_ticks"):
+            self.base.unstick_ticks = 0
+        self._last_steer = self._last_speed = 0.0
+        self._still_ticks, self._recover_ticks, self._has_moved = 0, 0, False
+        self._road_sign = 1.0
+        self._lap_m, self._lap_no, self._last_tick = 0.0, None, None
+        self.stall_pushes = 0
+        self.last_info = {}
+        cv_planner_module._ZONE_SIDE[0] = 0
+        cv_planner_module._LATERAL_ACCEL = self.craft.params.planner_lateral_accel
+        cv_planner_module._BRAKING = self.craft.params.planner_braking
+        cv_planner_module._LATERAL_OFFSET = 0.0
+        cv_planner_module.reset_road_memory()  # Warm-up frames must not teach the road width.
 
     def _pit_lane_side(self, observation: Observation) -> int:
         """Odometer since the lap started (lap counter, else lap_length_m) -> pit-lane zone side."""

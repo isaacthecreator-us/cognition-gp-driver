@@ -526,5 +526,41 @@ class PitLaneMergeTest(unittest.TestCase):
         self.assertTrue(330 <= inside[0] <= 345, inside[0])
         self.assertTrue(any(1080 <= i <= 1095 for i in inside))
 
+class LatencySafetyTest(unittest.TestCase):
+    """GP3 Q2 retired on one late reply. Nothing slow may happen for the first time mid-race."""
+
+    @staticmethod
+    def road_frame():
+        frame = np.zeros((240, 320, 3), np.uint8)
+        frame[:] = (90, 140, 200)
+        frame[120:] = (40, 120, 40)
+        rows, cols = np.mgrid[120:240, 0:320]
+        frame[120:][np.abs(cols - 160) < 20 + (rows - 120) * 1.1] = (96, 96, 96)
+        return frame
+
+    def test_load_warms_up_then_leaves_no_trace(self):
+        import gc
+        import sys
+
+        from participants import cv_planner
+
+        driver = RaceDriver()
+        driver.load(None)
+        self.assertEqual((driver.stall_pushes, driver._still_ticks, driver._has_moved), (0, 0, False))
+        self.assertEqual(driver.last_info, {})
+        self.assertEqual(cv_planner._LATERAL_ACCEL, driver.craft.params.planner_lateral_accel)
+        self.assertEqual(cv_planner._LATERAL_OFFSET, 0.0)
+        self.assertGreater(gc.get_freeze_count(), 0)
+
+        before = set(sys.modules)
+        road, grass = self.road_frame(), np.zeros((240, 320, 3), np.uint8)
+        grass[:] = (40, 120, 40)
+        for tick in range(120):
+            frame, speed = (grass, 0.0) if 40 <= tick < 70 else (road, 6.0)
+            driver.drive(Observation(frame, speed, tick, "race", situation=situation(), opponents=(car(3.0, 0.1, 1.0),),
+                                     car_state=CarState(track_limit_strikes=tick % 5)))
+        self.assertEqual(sorted(set(sys.modules) - before), [], "modules imported mid-race")
+
+
 if __name__ == "__main__":
     unittest.main()
