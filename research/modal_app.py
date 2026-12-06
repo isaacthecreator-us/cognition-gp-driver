@@ -43,7 +43,7 @@ volume = modal.Volume.from_name("gp-research", create_if_missing=True)
 
 image = (
     modal.Image.debian_slim(python_version="3.12")  # Matches the official image's Python.
-    .apt_install("xvfb", "xauth", "curl", "unzip", "libgl1", "libegl1", "libxi6", "libxrandr2",
+    .apt_install("git", "xvfb", "xauth", "curl", "unzip", "libgl1", "libegl1", "libxi6", "libxrandr2",
                  "libxcursor1", "libxinerama1", "libfontconfig1", "libasound2", "libpulse0")
     .pip_install("numpy>=1.26,<3", "pillow")
     .pip_install("torch==2.6.0", index_url="https://download.pytorch.org/whl/cu124")
