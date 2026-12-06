@@ -332,7 +332,10 @@ class RaceCraft:
                 decision.notes.append("passing-line")
             close = [c for c in cars if -2.0 * c.length_m <= c.ahead_m <= p.pass_trigger_m and abs(c.left_m) < 1.2]
             # Beside us, or overlapping from just behind: make room early and fast.
-            beside = [c for c in cars if -2.0 * c.length_m <= c.ahead_m <= c.length_m and abs(c.left_m) < 0.9]
+            # A car closing fast from behind counts earlier: allow ~0.6 s of its closing speed.
+            beside = [c for c in cars
+                      if -(2.0 * c.length_m + 0.6 * max(0.0, c.closing_mps)) <= c.ahead_m <= c.length_m
+                      and abs(c.left_m) < 0.9]
             self._fast = bool(beside)
             if beside:
                 car = min(beside, key=lambda c: abs(c.left_m))
