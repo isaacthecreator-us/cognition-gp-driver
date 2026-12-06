@@ -119,6 +119,10 @@ class RaceCraftParams:
     backmarker_range_m: float = 8.0
     stop_decel_mps2: float = 0.0
     stop_margin_m: float = 0.4
+    # Early pass on a back-marker: start moving to the open side this far back (0: use
+    # pass_trigger_m), and move this far over (0: use pass_offset_m).
+    backmarker_trigger_m: float = 0.0
+    backmarker_offset_m: float = 0.0
     behind_window_m: float = 5.0
     behind_hold_ticks: int = 20
 
@@ -212,6 +216,7 @@ class RaceCraft:
         self._fast = False
         self._corner_scale = 1.0
         self._pass_hold = 0
+        self._wide = False
         self._no_shrink = False
         self._behind_ticks = 0
         self.offset_m = 0.0       # Current line shift handed to the planner (+ left).
@@ -350,8 +355,13 @@ class RaceCraft:
         self._corner_scale = max(0.3, 1.0 - abs(steer) / p.pass_corner_steer_rad) if p.pass_corner_steer_rad > 0 else 1.0
         want = None
         if p.pass_offset_m > 0 and lateral_allowed:
-            if leader is not None and not cautious and leader.ahead_m - leader.length_m <= p.pass_trigger_m \
-                    and ("follow" in decision.notes or leader.closing_mps > 0.05):
+            slow_ahead = (leader is not None and p.backmarker_trigger_m > 0
+                          and leader.closing_mps > p.backmarker_closing_mps
+                          and leader.ahead_m - leader.length_m <= p.backmarker_trigger_m)
+            self._wide = (slow_ahead and p.backmarker_offset_m > 0) or (self._wide and self._pass_hold > 0)
+            if leader is not None and not cautious and (slow_ahead or (
+                    leader.ahead_m - leader.length_m <= p.pass_trigger_m
+                    and ("follow" in decision.notes or leader.closing_mps > 0.05))):
                 if self._pass_side == 0.0:
                     self._pass_side = (-math.copysign(1.0, leader.left_m) if abs(leader.left_m) > 0.05 else 1.0)
                 want = self._pass_side
@@ -412,7 +422,7 @@ class RaceCraft:
             else:
                 self._pass_side = 0.0
                 want = 0.0
-        goal = want * p.pass_offset_m * self._corner_scale
+        goal = want * (p.backmarker_offset_m if self._wide else p.pass_offset_m) * self._corner_scale
         if self._no_shrink and self.offset_m and abs(goal) < abs(self.offset_m) and goal * self.offset_m >= 0:
             goal = self.offset_m  # Do not move back toward a car alongside.
         self._no_shrink = False

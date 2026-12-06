@@ -67,8 +67,9 @@ def suite(laps: int = 3) -> list[dict]:
     for scenario in ("faster_behind", "faster_alongside", "slower_ahead", "slower_behind"):
         jobs.append({"kind": "duel", "track": "Spa", "scenario": scenario, "laps": laps, "seed": 0})
     jobs.append({"kind": "duel", "track": "Spa", "scenario": "faster_behind", "laps": laps, "seed": 1})
+    jobs.append({"kind": "duel", "track": "Spa", "scenario": "erratic_ahead", "laps": laps, "seed": 0})
     for track in ("Silverstone", "Zandvoort", "Spielberg"):
-        for scenario in ("faster_behind", "slower_ahead"):
+        for scenario in ("faster_behind", "slower_ahead", "erratic_ahead"):
             jobs.append({"kind": "duel", "track": track, "scenario": scenario, "laps": laps, "seed": 0})
     return jobs
 
