@@ -25,8 +25,13 @@ _ROAD_HALF = []  # Half-widths of the road seen in the last frame (strips with b
 # the pit lane on the main straight every lap (track-limit strike each time).
 _TYPICAL_HALF = [0.6]
 _WIDE_FACTOR = 1.7
-_OPEN_FACTOR = 1.7  # Visible road this much wider than usual: another road has merged alongside.
-_OPEN_FACTOR_STRAIGHT = 1.2  # ...on a straight (pit lanes run beside straights; corners read wide).
+# Merge handling runs only inside a known pit-lane zone (race-params pit_lane_zones), where the
+# driver sets _ZONE_SIDE from its lap odometer. Camera-only detection (the factors below) was not
+# reliable: it missed gradual merges or fired in corners. Set them below 99 to experiment.
+_ZONE_SIDE = [0]    # +1: keep to the left edge (pit lane on the right), -1: keep right, 0: no zone.
+_ZONE_FACTOR = 1.1  # Inside a zone, road this much wider than usual is the pit lane merging.
+_OPEN_FACTOR = 99.0
+_OPEN_FACTOR_STRAIGHT = 99.0
 _STRAIGHT_STEER_RAD = 0.04
 _STRAIGHT_TICKS = 10
 _MERGE_STRIPS = 12  # Judge merges on the near road only (1-4 m); far strips are noisy.
@@ -64,6 +69,8 @@ def _centerline(frame: np.ndarray, calibration=()) -> tuple[np.ndarray, np.ndarr
     previous = 0.0
     del _ROAD_HALF[:]
     merged = False
+    if _ZONE_SIDE[0]:
+        _MERGE_SIDE[0] = _ZONE_SIDE[0]
     frame_halves = []
     known = len(_WIDTH_LOG) >= _WIDTH_MIN_FRAMES
     for strip, in_view in zip(road, visible):
@@ -97,7 +104,8 @@ def _centerline(frame: np.ndarray, calibration=()) -> tuple[np.ndarray, np.ndarr
             half = (high - low) / 2
             typical = _TYPICAL_HALF[0]
             last_edges = _EDGES.get(len(centers))
-            factor = _OPEN_FACTOR_STRAIGHT if _straight[0] >= _STRAIGHT_TICKS else _OPEN_FACTOR
+            factor = (_ZONE_FACTOR if _ZONE_SIDE[0] else
+                      _OPEN_FACTOR_STRAIGHT if _straight[0] >= _STRAIGHT_TICKS else _OPEN_FACTOR)
             if known and len(centers) < _MERGE_STRIPS and half > factor * typical:
                 # Far wider than usual: another road (the pit lane) has merged alongside. Follow the
                 # edge that stayed put; it moves correctly with the car, unlike a held centre.
@@ -118,7 +126,7 @@ def _centerline(frame: np.ndarray, calibration=()) -> tuple[np.ndarray, np.ndarr
             break
         centers.append(center)
         previous = center
-    if not merged:
+    if not merged and not _ZONE_SIDE[0]:
         _MERGE_SIDE[0] = 0
     if frame_halves:
         _WIDTH_LOG.append(float(np.median(frame_halves)))

@@ -31,6 +31,7 @@ LEARNED_CHECKPOINTS = ("grand-prix.weights.npz", "rookie.weights.npz", "track.we
 UNSTICK_SPEED_MPS = 1.5
 # Stall watchdog. A car below 0.25 m/s for 20 s is retired (DNF). Once we have moved at all,
 # never sit below STALL_SPEED_MPS for more than STALL_TICKS (20 Hz) outside our own pit stop.
+CONTROL_DT_S = 0.05      # 20 Hz control ticks.
 STALL_SPEED_MPS = 0.4
 STALL_TICKS = 20          # 1 s.
 STALL_PUSH_MPS = 8.0      # From standstill the sim's throttle is ~1.2 m/s² per m/s of target speed:
@@ -108,6 +109,9 @@ class RaceDriver:
         self._has_moved = False
         self._recover_ticks = 0
         self._road_sign = 1.0
+        self._lap_m = 0.0
+        self._lap_no = None
+        self._last_tick = None
         self.stall_pushes = 0
         self.last_info: dict[str, Any] = {}
 
@@ -149,6 +153,27 @@ class RaceDriver:
         except Exception:  # noqa: BLE001 - warm-up must never block loading.
             pass
 
+    def _pit_lane_side(self, observation: Observation) -> int:
+        """Odometer since the lap started (lap counter, else lap_length_m) -> pit-lane zone side."""
+        tick = getattr(observation, "tick", None)
+        v = observation.speed_mps if math.isfinite(observation.speed_mps) else 0.0
+        if self._last_tick is not None and tick is not None and tick > self._last_tick:
+            self._lap_m += max(0.0, v) * CONTROL_DT_S * min(tick - self._last_tick, 10)
+        self._last_tick = tick
+        lap = getattr(getattr(observation, "situation", None), "lap", None)
+        params = self.craft.params
+        if lap is not None:
+            if self._lap_no is not None and lap > self._lap_no:
+                self._lap_m = 0.0  # Crossed the line.
+            self._lap_no = lap
+        elif params.lap_length_m > 0 and self._lap_m >= params.lap_length_m:
+            self._lap_m -= params.lap_length_m
+        for start, end, keep in params.pit_lane_zones:
+            if start <= self._lap_m <= end:
+                self.last_info["pit_lane_zone"] = round(self._lap_m, 1)
+                return 1 if keep > 0 else -1
+        return 0
+
     def _stall_watchdog(self, observation: Observation, steer: float, speed: float) -> tuple[float, float]:
         v = observation.speed_mps if math.isfinite(observation.speed_mps) else 0.0
         if v >= 1.0:
@@ -189,11 +214,13 @@ class RaceDriver:
         self.base.choose_starting_tyre(race_info)  # Lets the base policy record track length.
         self.craft.reset()
         self._still_ticks, self._has_moved = 0, False
+        self._lap_m, self._lap_no, self._last_tick = 0.0, None, None
         cv_planner_module.reset_road_memory()
         return self.planner.start(race_info)
 
     def drive(self, observation: Observation) -> Action:
         # 1. Base vision policy. If it fails, hold the last command at reduced speed.
+        cv_planner_module._ZONE_SIDE[0] = self._pit_lane_side(observation)
         strikes = getattr(getattr(observation, "car_state", None), "track_limit_strikes", 0) or 0
         grip_k, offset_k = STRIKE_CAUTION[min(max(int(strikes), 0), 4)]
         cv_planner_module._LATERAL_ACCEL = self.craft.params.planner_lateral_accel * grip_k

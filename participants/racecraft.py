@@ -128,6 +128,11 @@ class RaceCraftParams:
     # pitting, crashed) is driven around on the open side, and race-craft never asks for less
     # than crawl speed unless that car is straight in front and very close. If we sit below
     # 0.5 m/s for stuck_ticks with a car near, force a pull-away on the open side.
+    # Known pit lanes beside the track: [start_m, end_m, keep] by distance driven since the lap
+    # started; keep +1 = stay on the left edge (pit lane on the right), -1 = the right edge.
+    # Official Spa practice drifted into the pit lane at 150-180 m every lap: [[135, 195, 1]].
+    pit_lane_zones: list = field(default_factory=list)
+    lap_length_m: float = 0.0  # Distance driven per lap, to wrap the odometer when no lap counter.
     never_park: bool = False
     crawl_speed_mps: float = 1.5
     creep_speed_mps: float = 0.5
@@ -145,7 +150,7 @@ class RaceCraftParams:
         params = cls()
         for name, value in values.items():
             kind = type(getattr(params, name))
-            setattr(params, name, kind(value))
+            setattr(params, name, [list(map(float, z)) for z in value] if name == "pit_lane_zones" else kind(value))
         return params
 
     @classmethod

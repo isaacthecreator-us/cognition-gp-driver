@@ -464,6 +464,11 @@ class RaceDriverTest(unittest.TestCase):
 
 
 
+def cv_side():
+    from participants import cv_planner
+    return cv_planner._ZONE_SIDE[0]
+
+
 class PitLaneMergeTest(unittest.TestCase):
     """Official Spa practice: where the pit lane runs beside the straight the camera saw one wide
     grey road and the car drifted 2.3 m into the pit lane every lap (a track-limit strike)."""
@@ -489,10 +494,37 @@ class PitLaneMergeTest(unittest.TestCase):
         for _ in range(80):  # Normal straight: learn the usual width.
             x, y = cv._centerline(self.frame((-0.55, 0.55)))
         self.assertLess(abs(y[:8]).max(), 0.1)
-        cv._centerline(self.frame((-0.55, 2.8)))  # Track and pit lane merged alongside (seen once)...
-        x, y = cv._centerline(self.frame((-0.55, 2.8)))  # ...and on the next frame.
+        x, y = cv._centerline(self.frame((-0.55, 2.8)))  # Outside a known zone: old behaviour.
+        self.assertGreater(abs(y[:8]).max(), 0.4)
+        cv._ZONE_SIDE[0] = -1  # In the zone, pit lane on the left: keep to the right edge.
+        try:
+            x, y = cv._centerline(self.frame((-0.55, 2.8)))
+        finally:
+            cv._ZONE_SIDE[0] = 0
         self.assertGreater(len(y), 4)
-        self.assertLess(abs(y[:8]).max(), 0.25)          # Old code aimed ~1.1 m right, into the pit lane.
+        self.assertLess(abs(y[:8]).max(), 0.25)          # Old code aimed 0.55 m or more into the pit lane.
+
+    def test_odometer_finds_the_pit_lane_zone_each_lap(self):
+        from participants.racecraft import RaceCraftParams
+        driver = RaceDriverTest.make(RaceDriverTest(), lambda obs: Action(0.0, 8.0))
+        driver.craft.params = RaceCraftParams.from_dict({"pit_lane_zones": [[135, 195, 1]]})
+        zones = []
+        for tick in range(400):  # 8 m/s for 20 s = 160 m per lap-block; the lap counter resets it.
+            lap = 1 + tick // 100
+            driver.drive(Observation(FRAME, 8.0, tick, "race", situation=situation(lap=lap)))
+            zones.append(cv_side())
+        # Each "lap" here is 100 ticks = 40 m driven after the first tick, so never reaches 135 m...
+        self.assertEqual(set(zones), {0})
+        driver2 = RaceDriverTest.make(RaceDriverTest(), lambda obs: Action(0.0, 8.0))
+        driver2.craft.params = RaceCraftParams.from_dict({"pit_lane_zones": [[135, 195, 1]], "lap_length_m": 300})
+        seen = []
+        for tick in range(1600):  # No lap counter: wrap every 300 m.
+            driver2.drive(Observation(FRAME, 8.0, tick, "practice"))
+            seen.append(cv_side())
+        inside = [i for i, z in enumerate(seen) if z == 1]
+        # 135 m at 0.4 m/tick -> tick ~339; zone again one lap (750 ticks) later.
+        self.assertTrue(330 <= inside[0] <= 345, inside[0])
+        self.assertTrue(any(1080 <= i <= 1095 for i in inside))
 
 if __name__ == "__main__":
     unittest.main()
