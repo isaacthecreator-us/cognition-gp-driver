@@ -145,6 +145,7 @@ class SimRunnerTest(unittest.TestCase):
         self.assertIn("participants.cv_planner:Driver", cv)
         self.assertEqual(cv[cv.index("--seed") + 1], "3")
         self.assertNotIn("--weights-dir", cv)
+        self.assertEqual(time_trial_command("spielberg", None)[3], "Spielberg")
         with self.assertRaises(ValueError):
             time_trial_command("Monza", None)
 

@@ -26,6 +26,7 @@ def time_trial_command(track: str, weights: Path | None, *, gp_sim: str = "gp-si
                        entry_point: str = "driver:Drive", seed: int | None = None,
                        cutoff_s: float | None = None, extra: list[str] | None = None) -> list[str]:
     """``gp-sim lap`` for the policy in the working directory (run it with ``cwd=starter``)."""
+    track = track.title()
     if track not in TRACKS:
         raise ValueError(f"unknown track {track!r}; expected one of {', '.join(TRACKS)}")
     cmd = [gp_sim, "lap", "--track", track, "--policy", "."]
