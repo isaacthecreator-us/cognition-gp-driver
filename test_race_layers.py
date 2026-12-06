@@ -159,6 +159,22 @@ class RaceCraftTest(unittest.TestCase):
             0.0, 8.0, speed_mps=7.4, opponents=[car(2.5, -1.2, closing=4.5)], situation=None)
         self.assertEqual(far.target_speed_mps, 8.0)  # Clearly beside our line: no reason to brake.
 
+    def test_never_parks_behind_a_stopped_car(self):
+        craft = RaceCraft(RaceCraftParams(pass_offset_m=0.45, never_park=True, crawl_speed_mps=1.5,
+                                          stop_decel_mps2=5.0, backmarker_band_m=1.0))
+        for _ in range(101):  # Past the standing start.
+            craft.adjust(0.0, 8.0, speed_mps=7.0, opponents=[], situation=None)
+        stopped = [car(3.0, 0.1, closing=0.4)]  # Stopped car 3 m ahead on our line; we roll at 0.4 m/s.
+        offsets = []
+        for _ in range(30):
+            d = craft.adjust(0.0, 8.0, speed_mps=0.4, opponents=stopped, situation=None)
+            offsets.append(craft.offset_m)
+            self.assertGreaterEqual(d.target_speed_mps, 0.5)  # Never asks to stop.
+        self.assertLess(offsets[-1], -0.3)  # Moved to the open (right) side to go around.
+        plain = RaceCraft(RaceCraftParams(pass_offset_m=0.45, stop_decel_mps2=5.0, backmarker_band_m=1.0))
+        close = [car(1.0, 0.1, closing=0.4)]  # Without never_park, a stopped car close ahead parks us.
+        self.assertLess(plain.adjust(0.0, 8.0, speed_mps=0.4, opponents=close, situation=None).target_speed_mps, 0.5)
+
     def test_holds_line_while_pitting(self):
         d = self.adjust(cars=[car(3.0, 0.1, closing=1.0)], sit=situation(requested=True))
         self.assertNotIn("overtake", d.notes)

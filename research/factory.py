@@ -97,7 +97,7 @@ def run_job(spec: dict) -> dict:
                       seed=spec.get("seed", 0), cutoff_s=100.0 * spec["laps"])
     return {"reason": r["reason"], "our_track_limits": r["our_track_limits"], "won": r["won"],
             "position_changes": r["position_changes"], "min_range_m": r["min_range_m"],
-            "our_finish_s": r.get("our_finish_s")}
+            "our_finish_s": r.get("our_finish_s"), "our_stopped_s": r.get("our_stopped_s", 0.0)}
 
 
 def _child(spec: dict) -> dict:

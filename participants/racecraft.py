@@ -123,6 +123,15 @@ class RaceCraftParams:
     # pass_trigger_m), and move this far over (0: use pass_offset_m).
     backmarker_trigger_m: float = 0.0
     backmarker_offset_m: float = 0.0
+    # Never park behind another car. A car ahead going slower than crawl_speed_mps (stopped,
+    # pitting, crashed) is driven around on the open side, and race-craft never asks for less
+    # than crawl speed unless that car is straight in front and very close. If we sit below
+    # 0.5 m/s for stuck_ticks with a car near, force a pull-away on the open side.
+    never_park: bool = False
+    crawl_speed_mps: float = 1.5
+    creep_speed_mps: float = 0.5
+    stuck_ticks: int = 15
+    unstick_ticks: int = 40
     behind_window_m: float = 5.0
     behind_hold_ticks: int = 20
 
@@ -216,6 +225,9 @@ class RaceCraft:
         self._fast = False
         self._corner_scale = 1.0
         self._pass_hold = 0
+        self._stuck = 0
+        self._unstick = 0
+        self._ticks = 0
         self._wide = False
         self._no_shrink = False
         self._behind_ticks = 0
@@ -236,6 +248,7 @@ class RaceCraft:
         decision.target_speed_mps = target
 
         cars = parse_radar(opponents)
+        self._ticks += 1
         close_behind = any(-self.params.behind_window_m <= c.ahead_m < -0.5 * c.length_m and abs(c.left_m) < 1.5
                            for c in cars)
         self._behind_ticks = self.params.behind_hold_ticks if close_behind else max(0, self._behind_ticks - 1)
@@ -395,6 +408,8 @@ class RaceCraft:
                     their = max(0.0, speed - car.closing_mps)
                     target = min(target, max(p.squeeze_min_speed_mps, their - p.squeeze_drop_mps))
                     decision.notes.append("squeeze-yield")
+        if p.never_park and lateral_allowed and self._ticks > 100:  # Not in the standing start.
+            want, target = self._never_park(cars, leader, speed, target, want, own_width, decision)
         self._update_offset(want)
         decision.lateral_offset_m = self.offset_m
 
@@ -412,6 +427,36 @@ class RaceCraft:
         if p.follow_braking_mps2 > 0 and self._behind_ticks > 0:
             return min(p.planner_braking, p.follow_braking_mps2)
         return p.planner_braking
+
+    def _never_park(self, cars, leader, speed, target, want, own_width, decision):
+        p = self.params
+        near = [c for c in cars if -c.length_m <= c.ahead_m <= p.backmarker_range_m + c.length_m]
+        if not near:
+            self._stuck, self._unstick = 0, 0
+            return want, target
+        front = leader or min((c for c in near if c.ahead_m > 0), key=lambda c: c.ahead_m, default=None)
+        front_speed = max(0.0, speed - front.closing_mps) if front is not None else 99.0
+        self._stuck = self._stuck + 1 if speed < 0.5 and target < p.crawl_speed_mps else 0
+        if self._stuck >= p.stuck_ticks:
+            self._unstick, self._stuck = p.unstick_ticks, 0
+        parked_car = front is not None and front_speed < p.crawl_speed_mps
+        if not (parked_car or self._unstick > 0):
+            return want, target
+        if self._unstick > 0:
+            self._unstick -= 1
+            decision.notes.append("unstick")
+        else:
+            decision.notes.append("go-around")
+        ref = front or min(near, key=lambda c: abs(c.ahead_m))
+        if self._pass_side == 0.0 or (abs(ref.left_m) > 0.05 and self._pass_side * ref.left_m > 0):
+            self._pass_side = -math.copysign(1.0, ref.left_m) if abs(ref.left_m) > 0.05 else 1.0
+        want = self._pass_side
+        self._pass_hold = p.pass_hold_ticks
+        self._wide = p.backmarker_offset_m > 0
+        self._fast = True
+        in_front = (ref.ahead_m > 0 and abs(ref.left_m) < 1.1 * own_width
+                    and ref.ahead_m - ref.length_m < p.stop_margin_m)
+        return want, max(target, p.creep_speed_mps if in_front else p.crawl_speed_mps)
 
     def _update_offset(self, want: float | None) -> None:
         p = self.params

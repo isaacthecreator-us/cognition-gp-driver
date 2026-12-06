@@ -46,6 +46,9 @@ class Scenario:
     opponent_lat: float = 10.0
     description: str = ""
     erratic: bool = False  # Random sudden braking and weaving, like a struggling back-marker.
+    stop_at_s: float = 0.0   # >0: at this time pull toward stop_side_m and stop for stop_for_s (a pit stop).
+    stop_for_s: float = 0.0
+    stop_side_m: float = 0.0
 
 
 SCENARIOS = {
@@ -55,6 +58,10 @@ SCENARIOS = {
         Scenario("faster_ahead", 4.0, 0.0, 0.0, 1.0, description="Faster car starts 4 m ahead and pulls away; we follow."),
         Scenario("slower_ahead", 5.0, 0.0, 0.0, 0.65, description="Slower car 5 m ahead: we should catch and pass it."),
         Scenario("slower_behind", -3.0, 0.0, 0.0, 0.65, description="Slower car behind: we should pull away."),
+        Scenario("pit_stop_ahead", 4.0, 0.0, 0.0, 1.0, stop_at_s=12.0, stop_for_s=8.0, stop_side_m=0.4,
+                 description="Car ahead pulls to the side and stops for 8 s, then drives on: we must not stop with it."),
+        Scenario("stall_ahead", 4.0, 0.0, 0.0, 1.0, stop_at_s=12.0, stop_for_s=8.0, stop_side_m=0.0,
+                 description="Car ahead stops dead on the racing line for 8 s: we must go around it."),
         Scenario("erratic_ahead", 5.0, 0.0, 0.0, 0.65, erratic=True,
                  description="Slow back-marker ahead that brakes hard and weaves at random: we must not rear-end it."),
     )
@@ -80,6 +87,8 @@ class Opponent:
         self.brake_to = 1.0      # Speed fraction during it.
         self.wander = 0.0        # Lateral offset it drifts towards.
         self.wander_left = 0.0
+        self.scenario = scenario
+        self.t = 0.0
 
     def _erratic(self) -> tuple[float, float]:
         """Return (speed fraction, lateral goal) for a back-marker that brakes and weaves at random."""
@@ -99,7 +108,13 @@ class Opponent:
         them = self.geometry.project(*rival_xy)
         gap = (them.s_m - me.s_m + self.geometry.length_m / 2) % self.geometry.length_m - self.geometry.length_m / 2
         want, frac = 0.0, 1.0
-        if self.erratic:
+        self.t += self.dt
+        sc = self.scenario
+        if sc.stop_at_s > 0 and sc.stop_at_s - 1.5 <= self.t < sc.stop_at_s + sc.stop_for_s:
+            want = sc.stop_side_m
+            if self.t >= sc.stop_at_s:
+                frac = 0.0
+        elif self.erratic:
             frac, want = self._erratic()
         elif 0.0 < gap < 4.0:  # We are close behind the rival: pick the side away from it.
             want = -0.5 if them.lateral_m > 0 else 0.5
@@ -162,6 +177,7 @@ def run_duel(driver, track: str, scenario: Scenario, *, laps: int = 2, seed: int
     off = [False, False]
     excursions = [0, 0]
     min_range, events, overtakes = 1e9, [], 0
+    stopped_s = 0.0  # Time we spent nearly stopped (< 0.5 m/s) after the first 3 s.
     order_prev = None
     reason, elapsed = "cutoff", 0.0
     finish = [None, None]
@@ -194,6 +210,8 @@ def run_duel(driver, track: str, scenario: Scenario, *, laps: int = 2, seed: int
                                   opponents=(reading,) + EMPTY_OPPONENTS[1:], situation=situation,
                                   car_state=CarState(track_limit_strikes=excursions[0]))
                 a = driver(obs)
+                if vs[0] < 0.5 and tick * interval * config.physics_timestep_s > 3.0:
+                    stopped_s += interval * config.physics_timestep_s
                 b = opponent.act(xs[1], ys[1], yaws[1], vs[1], (xs[0], ys[0]))
                 control = np.array([[a.steering_rad, min(a.target_speed_mps, 8.0)],
                                     [b.steering_rad, min(b.target_speed_mps, 8.0)]])
@@ -244,7 +262,7 @@ def run_duel(driver, track: str, scenario: Scenario, *, laps: int = 2, seed: int
         "our_finish_s": finish[0], "rival_finish_s": finish[1],
         "won": finish[0] is not None and (finish[1] is None or finish[0] <= finish[1]),
         "our_track_limits": excursions[0], "rival_track_limits": excursions[1],
-        "min_range_m": round(min_range, 2), "position_changes": overtakes, "events": events[:20],
+        "min_range_m": round(min_range, 2), "our_stopped_s": round(stopped_s, 2), "position_changes": overtakes, "events": events[:20],
     }
 
 
