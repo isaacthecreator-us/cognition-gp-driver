@@ -24,8 +24,20 @@ _ROAD_HALF = []  # Half-widths of the road seen in the last frame (strips with b
 # instead of steering for the middle of both roads. Official Spa practice: drifted 2.3 m into
 # the pit lane on the main straight every lap (track-limit strike each time).
 _TYPICAL_HALF = [0.6]
-_WIDE_FACTOR = 1.6
-_EDGE_REACH = 1.0  # Track centre this many usual half-widths in from a lone visible edge.
+_WIDE_FACTOR = 1.7
+_OPEN_FACTOR = 1.7  # Visible road this much wider than usual: another road has merged alongside.
+_OPEN_FACTOR_STRAIGHT = 1.2  # ...on a straight (pit lanes run beside straights; corners read wide).
+_STRAIGHT_STEER_RAD = 0.04
+_STRAIGHT_TICKS = 10
+_MERGE_STRIPS = 12  # Judge merges on the near road only (1-4 m); far strips are noisy.
+_straight = [0]  # Consecutive ticks with near-zero steering.
+_EDGES = {}  # Strip index -> (right, left) road edges in the last normal-width frame.
+_MERGE_SIDE = [0]  # Edge followed through a merge: +1 left edge, -1 right edge, 0 none. Kept while it lasts.
+_EDGE_REACH = 10.0  # Track centre this many usual (camera) half-widths in from a lone visible edge.
+_WIDTH_LOG = []     # Recent per-frame median half-widths (near strips with both edges in view).
+_WIDTH_LOG_MAX = 600  # ~30 s at 20 Hz.
+_WIDTH_MIN_FRAMES = 60  # Merge handling stays off until the usual width is known.
+_WIDTH_PERCENTILE = 35  # Merges and corners read wide; a low percentile ignores them.
 
 
 @lru_cache(maxsize=4)
@@ -51,6 +63,9 @@ def _centerline(frame: np.ndarray, calibration=()) -> tuple[np.ndarray, np.ndarr
     centers = []
     previous = 0.0
     del _ROAD_HALF[:]
+    merged = False
+    frame_halves = []
+    known = len(_WIDTH_LOG) >= _WIDTH_MIN_FRAMES
     for strip, in_view in zip(road, visible):
         edges = np.flatnonzero(np.diff(strip, prepend=False, append=False))
         gaps = edges[2::2] - edges[1:-1:2]
@@ -68,31 +83,49 @@ def _centerline(frame: np.ndarray, calibration=()) -> tuple[np.ndarray, np.ndarr
             break
         low, high = lows[index], highs[index]
         first, last = _LATERAL[in_view][[0, -1]]
-        reach = min(_HALF_WIDTH, _EDGE_REACH * _TYPICAL_HALF[0])  # Visible edge to track centre.
+        reach = min(_HALF_WIDTH, _EDGE_REACH * _TYPICAL_HALF[0]) if known else _HALF_WIDTH  # Edge to centre.
         if low == first and high == last:
             minimum_center = high - reach
             maximum_center = low + reach
             center = (np.clip(previous, minimum_center, maximum_center)
                       if minimum_center <= maximum_center else previous)
         elif low == first:
-            center = high - reach
+            center = high - (_TYPICAL_HALF[0] if _MERGE_SIDE[0] > 0 else reach)  # Merge: follow the kept edge.
         elif high == last:
-            center = low + reach
+            center = low + (_TYPICAL_HALF[0] if _MERGE_SIDE[0] < 0 else reach)
         else:
             half = (high - low) / 2
             typical = _TYPICAL_HALF[0]
-            if half > _WIDE_FACTOR * typical:  # Two roads merged in view: hug the continuous edge.
-                options = np.array([low + typical, high - typical])
-                center = float(options[np.argmin(np.abs(options - previous))])
+            last_edges = _EDGES.get(len(centers))
+            factor = _OPEN_FACTOR_STRAIGHT if _straight[0] >= _STRAIGHT_TICKS else _OPEN_FACTOR
+            if known and len(centers) < _MERGE_STRIPS and half > factor * typical:
+                # Far wider than usual: another road (the pit lane) has merged alongside. Follow the
+                # edge that stayed put; it moves correctly with the car, unlike a held centre.
+                merged = True
+                if not _MERGE_SIDE[0]:
+                    if last_edges is not None:
+                        _MERGE_SIDE[0] = 1 if abs(high - last_edges[1]) <= abs(low - last_edges[0]) else -1
+                    else:
+                        _MERGE_SIDE[0] = 1 if abs(high - typical - previous) <= abs(low + typical - previous) else -1
+                center = high - typical if _MERGE_SIDE[0] > 0 else low + typical
             else:
+                _EDGES[len(centers)] = (low, high)
                 center = (low + high) / 2
-                if len(centers) < 12 and half > 0.25:  # Near strips only: slow running average.
-                    _TYPICAL_HALF[0] += 0.01 * (half - typical)
+                if len(centers) < 12:
+                    frame_halves.append(half)
             _ROAD_HALF.append((float(_DISTANCES[len(centers)]), min((high - low) / 2, _WIDE_FACTOR * _TYPICAL_HALF[0])))
         if centers and abs(center - previous) > 0.65:
             break
         centers.append(center)
         previous = center
+    if not merged:
+        _MERGE_SIDE[0] = 0
+    if frame_halves:
+        _WIDTH_LOG.append(float(np.median(frame_halves)))
+        if len(_WIDTH_LOG) > _WIDTH_LOG_MAX:
+            del _WIDTH_LOG[0]
+        if len(_WIDTH_LOG) % 10 == 0 or len(_WIDTH_LOG) < _WIDTH_MIN_FRAMES:
+            _TYPICAL_HALF[0] = float(np.percentile(_WIDTH_LOG, _WIDTH_PERCENTILE))
     return _DISTANCES[:len(centers)], np.asarray(centers)
 
 
@@ -108,6 +141,15 @@ def _target_speed(x: np.ndarray, y: np.ndarray, current_speed: float) -> float:
     limits = np.r_[limits, 1.6 if x[-1] < _DISTANCES[-1] else _MAX_SPEED]
     available = np.maximum(0.0, distance - max(0.0, current_speed) * _REACTION_S - 0.6)
     return float(min(_MAX_SPEED, np.min(np.sqrt(limits**2 + 2 * _BRAKING * available))))
+
+
+def reset_road_memory() -> None:
+    """Forget the learned road width and merge state (new session, new track)."""
+    del _WIDTH_LOG[:]
+    _EDGES.clear()
+    _straight[0] = 0
+    _MERGE_SIDE[0] = 0
+    _TYPICAL_HALF[0] = 0.6
 
 
 def _safe_offset(forward: float) -> float:
@@ -133,6 +175,7 @@ class Driver:
         lateral = float(np.interp(forward, x, y)) + _safe_offset(forward)  # Aim left of centre for + offset.
         curvature = 2 * lateral / (forward**2 + lateral**2)
         steer = float(np.clip(math.atan(0.33 * curvature), -0.4, 0.4))
+        _straight[0] = _straight[0] + 1 if abs(steer) < _STRAIGHT_STEER_RAD else 0
         local_limit = math.sqrt(_LATERAL_ACCEL / max(abs(curvature), 1e-4))
         speed = min(local_limit, _target_speed(x, y, observation.speed_mps))
         return Action(steer, speed)

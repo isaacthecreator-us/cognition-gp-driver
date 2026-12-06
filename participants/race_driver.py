@@ -133,6 +133,7 @@ class RaceDriver:
         cv_planner_module._REACTION_S = self.craft.params.planner_reaction_s
         self.planner = PitPlanner(StrategyParams.from_json(strategy) if strategy and strategy.is_file() else None)
         self._warm_up()
+        cv_planner_module.reset_road_memory()  # Warm-up frames must not teach the road width.
 
     def _warm_up(self) -> None:
         """Run the vision path once on official-size frames so the first real step is not slow."""
@@ -188,6 +189,7 @@ class RaceDriver:
         self.base.choose_starting_tyre(race_info)  # Lets the base policy record track length.
         self.craft.reset()
         self._still_ticks, self._has_moved = 0, False
+        cv_planner_module.reset_road_memory()
         return self.planner.start(race_info)
 
     def drive(self, observation: Observation) -> Action:

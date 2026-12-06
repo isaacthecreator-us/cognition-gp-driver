@@ -485,11 +485,12 @@ class PitLaneMergeTest(unittest.TestCase):
 
     def test_keeps_to_the_track_when_the_pit_lane_merges_alongside(self):
         from participants import cv_planner as cv
-        cv._TYPICAL_HALF[0] = 0.6
-        for _ in range(50):  # Normal straight: learn the usual width.
+        cv.reset_road_memory()
+        for _ in range(80):  # Normal straight: learn the usual width.
             x, y = cv._centerline(self.frame((-0.55, 0.55)))
         self.assertLess(abs(y[:8]).max(), 0.1)
-        x, y = cv._centerline(self.frame((-0.55, 2.8)))  # Track and pit lane merged on the right.
+        cv._centerline(self.frame((-0.55, 2.8)))  # Track and pit lane merged alongside (seen once)...
+        x, y = cv._centerline(self.frame((-0.55, 2.8)))  # ...and on the next frame.
         self.assertGreater(len(y), 4)
         self.assertLess(abs(y[:8]).max(), 0.25)          # Old code aimed ~1.1 m right, into the pit lane.
 
