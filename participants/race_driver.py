@@ -14,6 +14,7 @@ from typing import Any
 
 from simulation.grand_prix.policy import Action, Observation
 
+from . import cv_planner as cv_planner_module
 from .cv_planner import Driver as CVPlanner
 from .racecraft import RaceCraft, RaceCraftParams
 from .strategy import PitPlanner, StrategyParams
@@ -104,6 +105,9 @@ class RaceDriver:
         race = weights_dir / RACE_PARAMS_FILE if weights_dir else None
         strategy = weights_dir / STRATEGY_PARAMS_FILE if weights_dir else None
         self.craft = RaceCraft(RaceCraftParams.from_json(race) if race and race.is_file() else None)
+        # The planner reads these module constants on every call.
+        cv_planner_module._MAX_SPEED = self.craft.params.planner_max_speed_mps
+        cv_planner_module._LATERAL_ACCEL = self.craft.params.planner_lateral_accel
         self.planner = PitPlanner(StrategyParams.from_json(strategy) if strategy and strategy.is_file() else None)
 
     def choose_starting_tyre(self, race_info: dict) -> str:

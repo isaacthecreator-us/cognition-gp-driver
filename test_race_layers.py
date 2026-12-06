@@ -233,6 +233,21 @@ class CameraPlannerFallbackTest(unittest.TestCase):
         grass = np.full((240, 320, 3), (60, 140, 60), np.uint8)
         self.assertEqual(base.drive(Observation(grass, 0.0, 10, "race")).target_speed_mps, 0.0)
 
+    def test_planner_limits_come_from_race_params(self):
+        import json
+        from pathlib import Path
+        from tempfile import TemporaryDirectory
+        from participants import cv_planner
+        with TemporaryDirectory() as d:
+            RaceDriver().load(Path(d))
+            self.assertEqual((cv_planner._MAX_SPEED, cv_planner._LATERAL_ACCEL), (6.8, 4.2))
+            Path(d, "race-params.json").write_text(json.dumps({"planner_max_speed_mps": 7.4}))
+            RaceDriver().load(Path(d))
+            self.assertEqual(cv_planner._MAX_SPEED, 7.4)
+            Path(d, "race-params.json").unlink()
+            RaceDriver().load(Path(d))
+            self.assertEqual(cv_planner._MAX_SPEED, 6.8)
+
     def test_race_params_load_alongside_the_planner(self):
         import json
         from pathlib import Path

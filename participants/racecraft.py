@@ -46,6 +46,11 @@ class RaceCraftParams:
     speed_scale: float = 1.0
     speed_cap_mps: float = 0.0
 
+    # Camera-planner limits (only used when no trained model is staged).
+    # 6.8 m/s and 4.2 m/s^2 are the planner's own defaults.
+    planner_max_speed_mps: float = 6.8
+    planner_lateral_accel: float = 4.2
+
     # Following: keep at least this time gap to an aligned car ahead.
     follow_gap_s: float = 0.32
     follow_gain: float = 1.5          # (m/s) of speed per metre of gap error.
