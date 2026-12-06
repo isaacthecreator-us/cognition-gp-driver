@@ -397,6 +397,21 @@ class RaceDriverTest(unittest.TestCase):
                     self.assertEqual(driver._emergency_pit(Observation(FRAME, 5.0, 0, "practice", situation=sit)),
                                      (False, None))
 
+    def test_stall_watchdog_never_lets_the_car_sit_still(self):
+        # A car below 0.25 m/s for 20 s is retired. Base policy asks for a stop (blind / blocked).
+        driver = self.make(lambda obs: Action(0.0, 0.0))
+        speeds = []
+        driver.drive(Observation(FRAME, 0.0, 0, "race"))  # Standing start: no push before we move.
+        driver.drive(Observation(FRAME, 3.0, 1, "race"))
+        for tick in range(2, 120):
+            speeds.append(driver.drive(Observation(FRAME, 0.1, tick, "race")).target_speed_mps)
+        self.assertEqual(speeds[0], 0.0)                 # Brief stops are allowed...
+        self.assertTrue(all(v >= 1.5 for v in speeds[25:]))  # ...but after ~1 s we always push.
+        self.assertEqual(driver.stall_pushes, 1)
+        fresh = self.make(lambda obs: Action(0.0, 0.0))
+        for tick in range(40):  # Never moved yet (grid): the watchdog stays out of the way.
+            self.assertEqual(fresh.drive(Observation(FRAME, 0.0, tick, "race")).target_speed_mps, 0.0)
+
     def test_steering_speed_cap(self):
         import math
         driver = RaceDriver()

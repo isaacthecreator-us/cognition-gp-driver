@@ -16,7 +16,7 @@ from simulation.grand_prix.policy import Action, Observation
 
 from . import cv_planner as cv_planner_module
 from .cv_planner import Driver as CVPlanner
-from .racecraft import RaceCraft, RaceCraftParams
+from .racecraft import BUSY_PIT_STATES, RaceCraft, RaceCraftParams
 from .strategy import PitPlanner, StrategyParams
 from .tyre_strategy import choose_starting_tyre as default_starting_tyre
 from .worker_policy import Driver as BaseDriver
@@ -29,6 +29,12 @@ LEARNED_CHECKPOINTS = ("grand-prix.weights.npz", "rookie.weights.npz", "track.we
 
 
 UNSTICK_SPEED_MPS = 1.5
+# Stall watchdog. A car below 0.25 m/s for 20 s is retired (DNF). Once we have moved at all,
+# never sit below STALL_SPEED_MPS for more than STALL_TICKS (20 Hz) outside our own pit stop.
+STALL_SPEED_MPS = 0.4
+STALL_TICKS = 20          # 1 s.
+STALL_PUSH_MPS = 1.5
+STALL_WIGGLE_TICKS = 60   # Still stuck after a further 3 s: sweep the steering to slide off.
 UNSTICK_GAIN = 0.35
 WHEELBASE_M = 0.33
 MIN_CORNER_SPEED_MPS = 1.5
@@ -90,6 +96,9 @@ class RaceDriver:
         self.planner = PitPlanner()
         self._last_steer = 0.0
         self._last_speed = 0.0
+        self._still_ticks = 0
+        self._has_moved = False
+        self.stall_pushes = 0
         self.last_info: dict[str, Any] = {}
 
     # Kept so existing tools that read ``drive.policy`` still work.
@@ -129,9 +138,35 @@ class RaceDriver:
         except Exception:  # noqa: BLE001 - warm-up must never block loading.
             pass
 
+    def _stall_watchdog(self, observation: Observation, steer: float, speed: float) -> tuple[float, float]:
+        v = observation.speed_mps if math.isfinite(observation.speed_mps) else 0.0
+        if v >= 1.0:
+            self._has_moved = True
+        situation = getattr(observation, "situation", None)
+        status = str(getattr(situation, "pit_status", "") or "").lower()
+        if (not self._has_moved or observation.phase == "preflight" or v >= STALL_SPEED_MPS
+                or status in BUSY_PIT_STATES):
+            self._still_ticks = 0
+            return steer, speed
+        self._still_ticks += 1
+        if self._still_ticks < STALL_TICKS:
+            return steer, speed
+        if self._still_ticks == STALL_TICKS:
+            self.stall_pushes += 1
+        self.last_info["stall_watchdog"] = self._still_ticks
+        stuck_for = self._still_ticks - STALL_TICKS
+        if speed <= 0.1:  # The planner itself wants to stop: steer for any visible road.
+            heading = road_heading(observation.frame)
+            steer = heading if heading is not None else steer
+        if stuck_for >= STALL_WIGGLE_TICKS:  # Pushing but not moving: sweep the wheel to slide off.
+            phase = (stuck_for // 20) % 2
+            steer = 0.4 if phase == 0 else -0.4
+        return steer, max(speed, STALL_PUSH_MPS)
+
     def choose_starting_tyre(self, race_info: dict) -> str:
         self.base.choose_starting_tyre(race_info)  # Lets the base policy record track length.
         self.craft.reset()
+        self._still_ticks, self._has_moved = 0, False
         return self.planner.start(race_info)
 
     def drive(self, observation: Observation) -> Action:
@@ -171,6 +206,7 @@ class RaceDriver:
 
         steer = steer if math.isfinite(steer) else 0.0
         speed = max(0.0, speed) if math.isfinite(speed) else 0.0
+        steer, speed = self._stall_watchdog(observation, steer, speed)
         self._last_steer, self._last_speed = steer, speed
         self.last_info.update(mode=mode, pit_reason=self.planner.last_reason)
         return Action(steer, speed, bool(pit), compound if pit else None)

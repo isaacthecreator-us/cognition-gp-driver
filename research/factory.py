@@ -128,6 +128,8 @@ def score(results: list[tuple[dict, dict]]) -> dict:
         else:
             if r["our_track_limits"]:
                 penalty += 15 * r["our_track_limits"]; notes.append(f"{tag}: {r['our_track_limits']} track limits")
+            if (r.get("our_stopped_s") or 0) > 5.0:  # 20 s below 0.25 m/s is a DNF.
+                penalty += 60; notes.append(f"{tag}: stopped {r['our_stopped_s']} s")
             if r["reason"] in ("collision", "we_crashed"):
                 penalty += 60; notes.append(f"{tag}: {r['reason']}")
     return {"pace_s": round(pace, 2), "penalty_s": penalty, "score": round(pace + penalty, 2),
