@@ -19,6 +19,13 @@ _LATERAL_OFFSET = 0.0  # Shift of the followed line, metres (+ left). Set by rac
 # Keep an offset line this far inside the visible road edge (car half-width 0.155 m + margin).
 _EDGE_KEEP_M = 0.15  # Camera reads the road ~25% narrow (kerbs); a strike needs all wheels out.
 _ROAD_HALF = []  # Half-widths of the road seen in the last frame (strips with both edges in view).
+# Usual visible half-width of the track, learned while driving. When the grey area suddenly gets
+# much wider (the pit lane running alongside the straight), keep to the edge that stayed put
+# instead of steering for the middle of both roads. Official Spa practice: drifted 2.3 m into
+# the pit lane on the main straight every lap (track-limit strike each time).
+_TYPICAL_HALF = [0.6]
+_WIDE_FACTOR = 1.6
+_EDGE_REACH = 1.0  # Track centre this many usual half-widths in from a lone visible edge.
 
 
 @lru_cache(maxsize=4)
@@ -61,18 +68,27 @@ def _centerline(frame: np.ndarray, calibration=()) -> tuple[np.ndarray, np.ndarr
             break
         low, high = lows[index], highs[index]
         first, last = _LATERAL[in_view][[0, -1]]
+        reach = min(_HALF_WIDTH, _EDGE_REACH * _TYPICAL_HALF[0])  # Visible edge to track centre.
         if low == first and high == last:
-            minimum_center = high - _HALF_WIDTH
-            maximum_center = low + _HALF_WIDTH
+            minimum_center = high - reach
+            maximum_center = low + reach
             center = (np.clip(previous, minimum_center, maximum_center)
                       if minimum_center <= maximum_center else previous)
         elif low == first:
-            center = high - _HALF_WIDTH
+            center = high - reach
         elif high == last:
-            center = low + _HALF_WIDTH
+            center = low + reach
         else:
-            center = (low + high) / 2
-            _ROAD_HALF.append((float(_DISTANCES[len(centers)]), (high - low) / 2))
+            half = (high - low) / 2
+            typical = _TYPICAL_HALF[0]
+            if half > _WIDE_FACTOR * typical:  # Two roads merged in view: hug the continuous edge.
+                options = np.array([low + typical, high - typical])
+                center = float(options[np.argmin(np.abs(options - previous))])
+            else:
+                center = (low + high) / 2
+                if len(centers) < 12 and half > 0.25:  # Near strips only: slow running average.
+                    _TYPICAL_HALF[0] += 0.01 * (half - typical)
+            _ROAD_HALF.append((float(_DISTANCES[len(centers)]), min((high - low) / 2, _WIDE_FACTOR * _TYPICAL_HALF[0])))
         if centers and abs(center - previous) > 0.65:
             break
         centers.append(center)

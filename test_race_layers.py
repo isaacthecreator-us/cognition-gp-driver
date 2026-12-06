@@ -463,5 +463,35 @@ class RaceDriverTest(unittest.TestCase):
         self.assertFalse(action.pit_request)
 
 
+
+class PitLaneMergeTest(unittest.TestCase):
+    """Official Spa practice: where the pit lane runs beside the straight the camera saw one wide
+    grey road and the car drifted 2.3 m into the pit lane every lap (a track-limit strike)."""
+
+    @staticmethod
+    def frame(*roads):
+        from participants import cv_planner as cv
+        rows, cols, visible = cv._ground_pixels(240, 320)
+        img = np.zeros((240, 320, 3), np.uint8)
+        img[:] = (40, 120, 40)                      # Grass.
+        img[:110] = (120, 170, 220)                 # Sky.
+        lateral = cv._LATERAL[None, :].repeat(len(cv._DISTANCES), 0)
+        on = np.zeros_like(lateral, bool)
+        for lo, hi in roads:
+            on |= (lateral >= lo) & (lateral <= hi)
+        on &= visible
+        img[rows[:, None].repeat(lateral.shape[1], 1)[on], cols[on]] = (100, 100, 100)
+        return img
+
+    def test_keeps_to_the_track_when_the_pit_lane_merges_alongside(self):
+        from participants import cv_planner as cv
+        cv._TYPICAL_HALF[0] = 0.6
+        for _ in range(50):  # Normal straight: learn the usual width.
+            x, y = cv._centerline(self.frame((-0.55, 0.55)))
+        self.assertLess(abs(y[:8]).max(), 0.1)
+        x, y = cv._centerline(self.frame((-0.55, 2.8)))  # Track and pit lane merged on the right.
+        self.assertGreater(len(y), 4)
+        self.assertLess(abs(y[:8]).max(), 0.25)          # Old code aimed ~1.1 m right, into the pit lane.
+
 if __name__ == "__main__":
     unittest.main()
