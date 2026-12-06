@@ -219,6 +219,20 @@ class CameraPlannerFallbackTest(unittest.TestCase):
                     self.assertTrue(np.isfinite(action.steering_rad) and action.target_speed_mps >= 0)
                 self.assertNotIn("base_error", driver.last_info)
 
+    def test_planner_gives_up_then_car_creeps_toward_the_road(self):
+        from participants.race_driver import CameraPlannerBase, UNSTICK_SPEED_MPS
+        base = CameraPlannerBase()
+        base._planner.drive = lambda obs: Action(0.0, 0.0)  # Planner sees no road line.
+        frame = np.zeros((240, 320, 3), np.uint8)
+        frame[:] = (60, 140, 60)                      # Grass...
+        frame[120:, 200:] = (100, 100, 100)           # ...road only on the right.
+        action = base.drive(Observation(frame, 0.0, 10, "race"))
+        self.assertEqual(action.target_speed_mps, UNSTICK_SPEED_MPS)
+        self.assertLess(action.steering_rad, 0.0)     # Negative = steer right.
+        self.assertEqual(base.drive(Observation(frame, 0.0, 0, "preflight")).target_speed_mps, 0.0)
+        grass = np.full((240, 320, 3), (60, 140, 60), np.uint8)
+        self.assertEqual(base.drive(Observation(grass, 0.0, 10, "race")).target_speed_mps, 0.0)
+
     def test_race_params_load_alongside_the_planner(self):
         import json
         from pathlib import Path

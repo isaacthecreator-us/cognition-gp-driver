@@ -27,19 +27,57 @@ STRATEGY_PARAMS_FILE = "strategy-params.json"
 LEARNED_CHECKPOINTS = ("grand-prix.weights.npz", "rookie.weights.npz", "track.weights.npz", "toy.weights.json")
 
 
+UNSTICK_SPEED_MPS = 1.5
+UNSTICK_GAIN = 0.35
+
+
+def road_heading(frame) -> float | None:
+    """Steering toward the road in the lower half of the frame, or None if little road is visible.
+
+    Uses the planner's own grey-road colour test; far rows weigh more than near ones.
+    """
+    import numpy as np
+
+    if frame is None or getattr(frame, "ndim", 0) != 3 or frame.shape[2] != 3:
+        return None
+    height, width = frame.shape[:2]
+    lower = frame[height // 2:].astype(np.int16)
+    red, green, blue = lower[..., 0], lower[..., 1], lower[..., 2]
+    road = (np.abs(red - green) <= 23) & (np.abs(blue - green) <= 26) & (green >= 14) & (green <= 245)
+    if road.mean() < 0.05:
+        return None
+    weights = np.linspace(2.0, 1.0, road.shape[0])[:, None] * road
+    centre = (weights * np.arange(width)[None, :]).sum() / weights.sum()
+    offset = (centre - width / 2) / (width / 2)  # +1 = road to the right.
+    return float(np.clip(-UNSTICK_GAIN * offset, -0.4, 0.4))  # Positive steering turns left.
+
+
 class CameraPlannerBase:
-    """The starter's weight-free CV planner, exposed like a loaded base policy."""
+    """The starter's weight-free CV planner, exposed like a loaded base policy.
+
+    The planner returns a full stop when it cannot trace a road line ahead. In the
+    dataset's Silverstone rollout that stalled the car for good. Instead, creep
+    toward the visible road until the planner picks it up again.
+    """
 
     policy = "cv_planner"
 
     def __init__(self) -> None:
         self._planner = CVPlanner()
+        self.unstick_ticks = 0
 
     def choose_starting_tyre(self, race_info: dict) -> str:
         return default_starting_tyre(race_info)
 
     def drive(self, observation: Observation) -> Action:
-        return self._planner.drive(observation)
+        action = self._planner.drive(observation)
+        if action.target_speed_mps > 0 or observation.phase == "preflight":
+            return action
+        steer = road_heading(observation.frame)
+        if steer is None:
+            return action
+        self.unstick_ticks += 1
+        return Action(steer, UNSTICK_SPEED_MPS)
 
 
 class RaceDriver:
