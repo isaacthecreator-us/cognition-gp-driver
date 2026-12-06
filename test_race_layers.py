@@ -118,6 +118,22 @@ class RaceCraftTest(unittest.TestCase):
         self.assertLess(d.lateral_offset_m, -0.4)  # Car on our left: move right.
         self.assertEqual(RaceCraft().adjust(0.0, 8.0, speed_mps=6.0, opponents=slow).lateral_offset_m, 0.0)
 
+    def test_side_by_side_in_a_corner_holds_line_and_drops_back(self):
+        craft = RaceCraft(RaceCraftParams(pass_offset_m=0.45))
+        for _ in range(40):  # Alongside on a straight: move right, away from the car on our left.
+            d = craft.adjust(0.0, 8.0, speed_mps=6.0, opponents=[car(0.1, 0.5, closing=1.0)], situation=None)
+        held = d.lateral_offset_m
+        self.assertLess(held, -0.4)
+        for _ in range(20):  # Into a corner, still overlapping: no cutting back across.
+            d = craft.adjust(0.18, 8.0, speed_mps=6.0, opponents=[car(0.1, 0.5, closing=1.0)], situation=None)
+        self.assertIn("squeeze-yield", d.notes)
+        self.assertLessEqual(d.lateral_offset_m, held + 1e-9)
+        self.assertLessEqual(d.target_speed_mps, 5.0 - 0.6 + 1e-9)
+        for _ in range(20):  # Clearly ahead of it now: free to rejoin the racing line.
+            d = craft.adjust(0.18, 8.0, speed_mps=6.0, opponents=[car(-2.0, 0.5, closing=1.0)], situation=None)
+        self.assertNotIn("squeeze-yield", d.notes)
+        self.assertGreater(d.lateral_offset_m, held)
+
     def test_holds_line_while_pitting(self):
         d = self.adjust(cars=[car(3.0, 0.1, closing=1.0)], sit=situation(requested=True))
         self.assertNotIn("overtake", d.notes)

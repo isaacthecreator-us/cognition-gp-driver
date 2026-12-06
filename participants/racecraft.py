@@ -107,6 +107,9 @@ class RaceCraftParams:
     pass_hold_ticks: int = 30         # Keep the line this long after the last reason to.
     make_room_rate_m: float = 0.06    # Faster line shift when a car is beside us.
     pass_corner_steer_rad: float = 0.2  # Shift shrinks with steering (to 30% at this angle).
+    squeeze_yield: bool = True  # Side by side into a corner: hold our line and drop back.
+    squeeze_drop_mps: float = 0.6
+    squeeze_min_speed_mps: float = 1.5
 
     @classmethod
     def from_dict(cls, values: dict[str, Any]) -> "RaceCraftParams":
@@ -198,6 +201,7 @@ class RaceCraft:
         self._fast = False
         self._corner_scale = 1.0
         self._pass_hold = 0
+        self._no_shrink = False
         self.offset_m = 0.0       # Current line shift handed to the planner (+ left).
 
     def adjust(self, steering_rad: float, target_speed_mps: float, *, speed_mps: float,
@@ -347,6 +351,18 @@ class RaceCraft:
                 self._pass_hold = p.pass_hold_ticks
             elif close and self._pass_side:
                 want = self._pass_side  # Still next to or just behind the car: keep the line.
+            # Side by side into a corner: easing back to the racing line would cut across the
+            # other car. Keep our line, and if we are not clearly ahead, drop back behind it.
+            if p.squeeze_yield and self._corner_scale < 0.7 and self.offset_m:
+                squeezed = [c for c in cars
+                            if -1.0 * c.length_m <= c.ahead_m <= 1.5 * c.length_m
+                            and abs(c.left_m) < 1.2 and c.left_m * self.offset_m < 0]
+                if squeezed:
+                    self._no_shrink = True
+                    car = min(squeezed, key=lambda c: abs(c.ahead_m))
+                    their = max(0.0, speed - car.closing_mps)
+                    target = min(target, max(p.squeeze_min_speed_mps, their - p.squeeze_drop_mps))
+                    decision.notes.append("squeeze-yield")
         self._update_offset(want)
         decision.lateral_offset_m = self.offset_m
 
@@ -367,6 +383,9 @@ class RaceCraft:
                 self._pass_side = 0.0
                 want = 0.0
         goal = want * p.pass_offset_m * self._corner_scale
+        if self._no_shrink and self.offset_m and abs(goal) < abs(self.offset_m) and goal * self.offset_m >= 0:
+            goal = self.offset_m  # Do not move back toward a car alongside.
+        self._no_shrink = False
         rate = p.make_room_rate_m if self._fast else p.pass_offset_rate_m
         self._fast = False
         self._corner_scale = 1.0
