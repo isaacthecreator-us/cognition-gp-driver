@@ -3,15 +3,17 @@
 import json
 from pathlib import Path
 import random
+import subprocess
 from tempfile import TemporaryDirectory
 import unittest
+from unittest.mock import patch
 
 from research.experiments import (
     ALL_TRACKS, DEFAULT_RECIPE, HOLDOUT_TRACK, Candidate, Latency, Ledger, RunResult, data_key, fitness,
     mutate, race_params, random_proposals, recipe_id, validate_recipe,
 )
 from research.researcher import build_messages, parse_reply, propose
-from research.sim_runner import parse_result, time_trial_command
+from research.sim_runner import parse_result, run_time_trial, time_trial_command
 
 FAST = Latency(3.0, 5.0, 9.0)
 
@@ -121,22 +123,49 @@ class ResearcherTest(unittest.TestCase):
 
 
 class SimRunnerTest(unittest.TestCase):
-    def test_parses_documented_fields_and_nested_lap_times(self):
-        payload = {"status": "classified", "valid_laps": 1, "collision": False,
-                   "termination_reason": "cutoff", "laps": [{"lap_time_s": 71.2}, {"lap_time_s": 69.8}]}
+    def test_parses_gp_sim_lap_summary(self):
+        payload = {"track": "Spa", "valid": True, "reason": "completed", "laps": 1, "lap_time_s": 69.8,
+                   "sim_time_s": 69.8, "track_limit_excursions": 0}
         r = parse_result(payload, candidate_id="a", track="Spa", run=0)
         self.assertTrue(r.valid)
-        self.assertEqual(r.lap_time_s, 69.8)
-        dnf = parse_result({"status": "dnf", "valid_laps": 0, "lap_time_s": 50}, candidate_id="a",
-                           track="Spa", run=0)
-        self.assertFalse(dnf.valid)
+        self.assertEqual((r.lap_time_s, r.status, r.off_track), (69.8, "completed", 0))
+        strikes = parse_result({"valid": False, "reason": "track_limits", "laps": 1, "lap_time_s": 50.0,
+                                "track_limit_excursions": 3}, candidate_id="a", track="Spa", run=0)
+        self.assertFalse(strikes.valid)
+        self.assertEqual((strikes.lap_time_s, strikes.off_track), (None, 3))
+        crash = parse_result({"valid": False, "reason": "collision", "lap_time_s": None},
+                             candidate_id="a", track="Spa", run=0)
+        self.assertTrue(crash.collision)
+        self.assertFalse(crash.valid)
 
-    def test_command_matches_practice_docs(self):
-        cmd = time_trial_command("py", "Spa", Path("/s"), None, Path("/o.json"),
-                                 entry_point="participants.cv_planner:Driver")
-        self.assertEqual(cmd[:5], ["xvfb-run", "-a", "py", "-m", "simulation.grand_prix.time_trial"])
-        self.assertIn("participants.cv_planner:Driver", cmd)
-        self.assertNotIn("--weights-dir", cmd)
+    def test_command_matches_gp_sim_cli(self):
+        cmd = time_trial_command("Spa", Path("/w"))
+        self.assertEqual(cmd, ["gp-sim", "lap", "--track", "Spa", "--policy", ".", "--weights-dir", "/w"])
+        cv = time_trial_command("Zandvoort", None, entry_point="participants.cv_planner:Driver", seed=3)
+        self.assertIn("participants.cv_planner:Driver", cv)
+        self.assertEqual(cv[cv.index("--seed") + 1], "3")
+        self.assertNotIn("--weights-dir", cv)
+        self.assertEqual(time_trial_command("spielberg", None)[3], "Spielberg")
+        with self.assertRaises(ValueError):
+            time_trial_command("Monza", None)
+
+    def test_run_time_trial_reads_stdout_json(self):
+        summary = {"valid": False, "reason": "track_limits", "lap_time_s": 80.0, "track_limit_excursions": 2}
+        done = subprocess.CompletedProcess([], 1, stdout="loading\n" + json.dumps(summary) + "\n", stderr="")
+        with TemporaryDirectory() as d, patch("research.sim_runner.subprocess.run", return_value=done) as run:
+            r = run_time_trial(starter=Path(d), weights=None, track="Spa", candidate_id="a", run=1,
+                               workdir=Path(d) / "tt")
+            saved = json.loads((Path(d) / "tt" / "Spa-1.json").read_text())
+        self.assertEqual(run.call_args.kwargs["cwd"], Path(d))
+        self.assertEqual(run.call_args.args[0][:6], ["gp-sim", "lap", "--track", "Spa", "--policy", "."])
+        self.assertEqual((r.status, r.off_track, r.valid), ("track_limits", 2, False))
+        self.assertEqual(saved, summary)
+        failed = subprocess.CompletedProcess([], 2, stdout="", stderr="cannot load policy")
+        with TemporaryDirectory() as d, patch("research.sim_runner.subprocess.run", return_value=failed):
+            r = run_time_trial(starter=Path(d), weights=None, track="Spa", candidate_id="a", run=0,
+                               workdir=Path(d))
+        self.assertEqual(r.status, "crashed")
+        self.assertIn("cannot load policy", r.error)
 
 
 if __name__ == "__main__":

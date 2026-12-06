@@ -1,10 +1,11 @@
-"""Run one time trial in the scoring simulator and turn its output into a RunResult.
+"""Run one time trial in the public simulator and turn its output into a RunResult.
 
-Uses the command from PRACTICE.md ("Public Spielberg practice"). The result JSON
-schema is only partly documented (status, valid_laps, collision,
-termination_reason); ``parse_result`` reads those and searches for lap times
-defensively. Confirm the field names against the scoring checkout and tighten
-``LAP_TIME_KEYS`` once it is available.
+Uses ``gp-sim lap`` from https://github.com/Zakee47/cognition-grand-prix-sim
+(``pip install git+https://github.com/Zakee47/cognition-grand-prix-sim.git``).
+The command runs from the starter checkout with ``--policy .``, stops at the
+first completed lap, collision or cutoff, prints one JSON summary on stdout
+(``lap_time_s``, ``valid``, ``track_limit_excursions``, ``reason``, ...) and
+exits non-zero unless the lap is valid.
 """
 
 from __future__ import annotations
@@ -18,66 +19,74 @@ from typing import Any
 
 from .experiments import RunResult
 
-LAP_TIME_KEYS = ("best_lap_s", "best_lap_time_s", "lap_time_s", "best_lap_time", "lap_times_s", "lap_times")
+TRACKS = ("Spielberg", "Silverstone", "Spa", "Zandvoort")
 
 
-def time_trial_command(python: str, track: str, starter: Path, weights: Path | None, out: Path,
-                       telemetry: Path | None = None, extra: list[str] | None = None,
-                       entry_point: str = "driver:Drive") -> list[str]:
-    cmd = ["xvfb-run", "-a", python, "-m", "simulation.grand_prix.time_trial", "practice",
-           "--map", track, "--policy-cwd", str(starter), "--entry-point", entry_point, "--out", str(out)]
+def time_trial_command(track: str, weights: Path | None, *, gp_sim: str = "gp-sim",
+                       entry_point: str = "driver:Drive", seed: int | None = None,
+                       cutoff_s: float | None = None, extra: list[str] | None = None) -> list[str]:
+    """``gp-sim lap`` for the policy in the working directory (run it with ``cwd=starter``)."""
+    track = track.title()
+    if track not in TRACKS:
+        raise ValueError(f"unknown track {track!r}; expected one of {', '.join(TRACKS)}")
+    cmd = [gp_sim, "lap", "--track", track, "--policy", "."]
+    if entry_point != "driver:Drive":
+        cmd += ["--entry-point", entry_point]
     if weights is not None:
         cmd += ["--weights-dir", str(weights)]
-    if telemetry is not None:
-        cmd += ["--telemetry-dir", str(telemetry)]
+    if seed is not None:
+        cmd += ["--seed", str(seed)]
+    if cutoff_s is not None:
+        cmd += ["--cutoff", str(cutoff_s)]
     return cmd + list(extra or [])
-
-
-def _lap_times(payload: Any) -> list[float]:
-    """Find lap times anywhere in the result JSON under the known key names."""
-    found: list[float] = []
-    if isinstance(payload, dict):
-        for key, value in payload.items():
-            if key in LAP_TIME_KEYS:
-                values = value if isinstance(value, list) else [value]
-                found += [float(v) for v in values if isinstance(v, (int, float)) and v > 0]
-            elif isinstance(value, (dict, list)):
-                found += _lap_times(value)
-    elif isinstance(payload, list):
-        for item in payload:
-            found += _lap_times(item)
-    return found
 
 
 def parse_result(payload: dict[str, Any], *, candidate_id: str, track: str, run: int,
                  sim_seconds: float = 0.0) -> RunResult:
-    valid_laps = int(payload.get("valid_laps", 0) or 0)
-    laps = _lap_times(payload)
+    valid = payload.get("valid") is True
+    lap = payload.get("lap_time_s")
+    lap_time = float(lap) if valid and isinstance(lap, (int, float)) and lap > 0 else None
+    reason = str(payload.get("reason") or ("completed" if valid else "invalid"))
     return RunResult(
-        candidate_id=candidate_id, track=track, run=run, valid_laps=valid_laps,
-        lap_time_s=min(laps) if (laps and valid_laps > 0) else None,
-        collision=bool(payload.get("collision", False)),
-        off_track=int(payload.get("off_track_events", payload.get("track_limit_strikes", 0)) or 0),
-        status=str(payload.get("status", "unknown")), sim_seconds=sim_seconds,
+        candidate_id=candidate_id, track=track, run=run, valid_laps=1 if lap_time is not None else 0,
+        lap_time_s=lap_time, collision=reason == "collision",
+        off_track=int(payload.get("track_limit_excursions", 0) or 0),
+        status=reason, sim_seconds=sim_seconds,
     )
 
 
-def run_time_trial(*, scoring: Path, python: str, starter: Path, weights: Path | None, track: str,
-                   candidate_id: str, run: int, workdir: Path, timeout_s: float = 900.0,
+def _last_json_line(stdout: str) -> dict[str, Any] | None:
+    for line in reversed(stdout.splitlines()):
+        line = line.strip()
+        if line.startswith("{"):
+            try:
+                payload = json.loads(line)
+            except json.JSONDecodeError:
+                continue
+            if isinstance(payload, dict):
+                return payload
+    return None
+
+
+def run_time_trial(*, starter: Path, weights: Path | None, track: str, candidate_id: str, run: int,
+                   workdir: Path, timeout_s: float = 900.0, gp_sim: str = "gp-sim", seed: int | None = None,
                    extra: list[str] | None = None, entry_point: str = "driver:Drive") -> RunResult:
     workdir.mkdir(parents=True, exist_ok=True)
     out = workdir / f"{track}-{run}.json"
     env = {**os.environ, "OPENBLAS_NUM_THREADS": "1", "OMP_NUM_THREADS": "1"}
+    cmd = time_trial_command(track, weights, gp_sim=gp_sim, entry_point=entry_point,
+                             seed=run if seed is None else seed, extra=extra)
     started = time.time()
     try:
-        proc = subprocess.run(time_trial_command(python, track, starter, weights, out, extra=extra,
-                                                  entry_point=entry_point),
-                              cwd=scoring, env=env, capture_output=True, text=True, timeout=timeout_s)
+        proc = subprocess.run(cmd, cwd=starter, env=env, capture_output=True, text=True, timeout=timeout_s)
     except subprocess.TimeoutExpired:
         return RunResult(candidate_id, track, run, status="timeout", error=f"over {timeout_s:.0f}s")
+    except FileNotFoundError as error:
+        return RunResult(candidate_id, track, run, status="crashed", error=str(error))
     elapsed = time.time() - started
-    if not out.exists():
+    payload = _last_json_line(proc.stdout or "")
+    if payload is None:
         tail = (proc.stderr or proc.stdout or "")[-2000:]
         return RunResult(candidate_id, track, run, status="crashed", error=tail, sim_seconds=elapsed)
-    return parse_result(json.loads(out.read_text()), candidate_id=candidate_id, track=track, run=run,
-                        sim_seconds=elapsed)
+    out.write_text(json.dumps(payload, indent=1, sort_keys=True))
+    return parse_result(payload, candidate_id=candidate_id, track=track, run=run, sim_seconds=elapsed)
