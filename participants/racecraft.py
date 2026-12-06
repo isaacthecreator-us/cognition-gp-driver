@@ -111,6 +111,14 @@ class RaceCraftParams:
     squeeze_drop_mps: float = 0.6
     squeeze_min_speed_mps: float = 1.5
     follow_braking_mps2: float = 0.0  # >0: brake this gently while a car is close behind us.
+    # Back-markers: a much slower car close ahead may brake or weave at any moment.
+    # Treat it as in our path within this sideways band, and never close faster than we could
+    # stop in the clear gap (relative speed <= sqrt(2 * stop_decel * (gap - margin))). 0 disables.
+    backmarker_closing_mps: float = 1.0
+    backmarker_band_m: float = 0.0
+    backmarker_range_m: float = 8.0
+    stop_decel_mps2: float = 0.0
+    stop_margin_m: float = 0.4
     behind_window_m: float = 5.0
     behind_hold_ticks: int = 20
 
@@ -263,7 +271,12 @@ class RaceCraft:
         mode = "traffic"
 
         # 1. Nearest car ahead that we would hit if we held our line.
-        blockers = sorted((c for c in ahead if overlaps(c)), key=lambda c: c.ahead_m)
+        def backmarker(car: Car) -> bool:
+            return (p.backmarker_band_m > 0 and car.closing_mps > p.backmarker_closing_mps
+                    and car.ahead_m - car.length_m <= p.backmarker_range_m
+                    and abs(car.left_m) < p.backmarker_band_m)
+
+        blockers = sorted((c for c in ahead if overlaps(c) or backmarker(c)), key=lambda c: c.ahead_m)
         leader = blockers[0] if blockers else None
         if leader is not None:
             clear_m = leader.ahead_m - leader.length_m
@@ -273,6 +286,8 @@ class RaceCraft:
             # Safe-following cap: gap controller on the time gap.
             desired_m = leader_speed * p.follow_gap_s + 0.5 * leader.length_m
             cap = leader_speed + p.follow_gain * (clear_m - desired_m)
+            if p.stop_decel_mps2 > 0:
+                cap = min(cap, leader_speed + math.sqrt(2.0 * p.stop_decel_mps2 * max(0.0, clear_m - p.stop_margin_m)))
             if leader.closing_mps > 0 and clear_m / leader.closing_mps < p.emergency_ttc_s:
                 cap = min(cap, leader_speed * 0.9)
                 decision.notes.append("emergency")

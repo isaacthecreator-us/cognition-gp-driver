@@ -147,6 +147,18 @@ class RaceCraftTest(unittest.TestCase):
         self.assertEqual(far.planner_braking, 10.0)  # Too far back to matter.
         self.assertEqual(RaceCraft(RaceCraftParams(planner_braking=10.0)).planner_braking, 10.0)
 
+    def test_slows_for_a_much_slower_car_slightly_off_our_line(self):
+        slow = [car(2.5, -0.45, closing=4.5)]  # Back-marker 2.5 m ahead, off to one side, we close fast.
+        plain = RaceCraft(RaceCraftParams()).adjust(0.0, 8.0, speed_mps=7.4, opponents=slow, situation=None)
+        self.assertEqual(plain.target_speed_mps, 8.0)  # Old behaviour: not "in the way", no braking.
+        careful = RaceCraft(RaceCraftParams(backmarker_band_m=0.8, stop_decel_mps2=5.0)).adjust(
+            0.0, 8.0, speed_mps=7.4, opponents=slow, situation=None)
+        # Stopping cap: relative speed <= sqrt(2 * 5 * (clear gap - margin)) on top of its speed.
+        self.assertLess(careful.target_speed_mps, 7.4 - 4.5 + 3.0)
+        far = RaceCraft(RaceCraftParams(backmarker_band_m=0.8, stop_decel_mps2=5.0)).adjust(
+            0.0, 8.0, speed_mps=7.4, opponents=[car(2.5, -1.2, closing=4.5)], situation=None)
+        self.assertEqual(far.target_speed_mps, 8.0)  # Clearly beside our line: no reason to brake.
+
     def test_holds_line_while_pitting(self):
         d = self.adjust(cars=[car(3.0, 0.1, closing=1.0)], sit=situation(requested=True))
         self.assertNotIn("overtake", d.notes)
