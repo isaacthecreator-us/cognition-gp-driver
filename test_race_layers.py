@@ -227,6 +227,14 @@ class PitPlannerTest(unittest.TestCase):
     def test_waits_on_fresh_tyres_early_in_window(self):
         self.assertEqual(self.planner.decide(self.obs(situation(lap=3))), (False, None))
 
+    def test_early_stop_pits_as_soon_as_the_window_opens(self):
+        early = PitPlanner(StrategyParams(early_stop=True))
+        early.start(self.RACE)
+        pit, compound = early.decide(self.obs(situation(lap=2, compound="medium")))
+        self.assertTrue(pit)
+        self.assertNotEqual(compound, "medium")  # Second compound, as the rules require.
+        self.assertEqual(early.last_reason, "early")
+
     def test_forces_stop_at_deadline_on_a_new_compound(self):
         pit, compound = self.planner.decide(self.obs(situation(lap=8, compound="medium")))
         self.assertTrue(pit)
@@ -411,6 +419,18 @@ class RaceDriverTest(unittest.TestCase):
         fresh = self.make(lambda obs: Action(0.0, 0.0))
         for tick in range(40):  # Never moved yet (grid): the watchdog stays out of the way.
             self.assertEqual(fresh.drive(Observation(FRAME, 0.0, tick, "race")).target_speed_mps, 0.0)
+
+    def test_corners_slower_as_track_limit_strikes_build_up(self):
+        from participants import cv_planner
+        driver = self.make(lambda obs: Action(0.0, 7.0))
+        base = driver.craft.params.planner_lateral_accel
+        seen = []
+        for strikes in (0, 2, 3, 4, 7):
+            driver.drive(Observation(FRAME, 7.0, 5, "race", car_state=CarState(0.0, 0.1, strikes, "medium")))
+            seen.append(cv_planner._LATERAL_ACCEL)
+        self.assertEqual(seen[0], base)
+        self.assertTrue(all(a > b for a, b in zip(seen, seen[1:4])))  # Strictly more careful per strike.
+        self.assertEqual(seen[3], seen[4])                           # 4 or more: most careful.
 
     def test_steering_speed_cap(self):
         import math

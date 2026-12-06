@@ -34,7 +34,10 @@ UNSTICK_SPEED_MPS = 1.5
 STALL_SPEED_MPS = 0.4
 STALL_TICKS = 20          # 1 s.
 STALL_PUSH_MPS = 1.5
-STALL_WIGGLE_TICKS = 60   # Still stuck after a further 3 s: sweep the steering to slide off.
+STALL_WIGGLE_TICKS = 60
+# Five track-limit / wall strikes is a black flag (GP1 was lost this way). From two strikes on,
+# corner slower and pass less wide: (corner grip factor, line-offset factor) by strike count.
+STRIKE_CAUTION = {0: (1.0, 1.0), 1: (1.0, 1.0), 2: (0.94, 0.9), 3: (0.88, 0.8), 4: (0.8, 0.65)}   # Still stuck after a further 3 s: sweep the steering to slide off.
 UNSTICK_GAIN = 0.35
 WHEELBASE_M = 0.33
 MIN_CORNER_SPEED_MPS = 1.5
@@ -171,7 +174,10 @@ class RaceDriver:
 
     def drive(self, observation: Observation) -> Action:
         # 1. Base vision policy. If it fails, hold the last command at reduced speed.
-        cv_planner_module._LATERAL_OFFSET = self.craft.offset_m  # Race-craft's line from the last tick.
+        strikes = getattr(getattr(observation, "car_state", None), "track_limit_strikes", 0) or 0
+        grip_k, offset_k = STRIKE_CAUTION[min(max(int(strikes), 0), 4)]
+        cv_planner_module._LATERAL_ACCEL = self.craft.params.planner_lateral_accel * grip_k
+        cv_planner_module._LATERAL_OFFSET = self.craft.offset_m * offset_k  # Race-craft's line from the last tick.
         cv_planner_module._BRAKING = self.craft.planner_braking  # Gentler with a car close behind.
         try:
             base = self.base.drive(observation)

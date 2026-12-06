@@ -37,6 +37,9 @@ class StrategyParams:
     undercut_stuck_ticks: int = 60
     # A second, optional stop only when tyres pass the cliff with laps to go.
     allow_second_stop: bool = False
+    # Ask for the mandatory stop as soon as the window opens. A car that never pits scores zero,
+    # so serving the stop early leaves the most laps to retry if a request is not served.
+    early_stop: bool = False
 
     @classmethod
     def from_dict(cls, values: Mapping[str, Any]) -> "StrategyParams":
@@ -159,6 +162,8 @@ class PitPlanner:
         reason = None
         if lap >= self.deadline_lap(situation):
             reason = "deadline"
+        elif window_open and self.params.early_stop:
+            reason = "early"
         elif window_open:
             pit, _ = recommend_pit_action(observation, track_length_m=self.track_length_m)
             if pit:
