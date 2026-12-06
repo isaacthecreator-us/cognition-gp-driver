@@ -15,6 +15,8 @@ _MAX_SPEED = 6.8
 _LATERAL_ACCEL = 4.2
 _BRAKING = 3.4
 _REACTION_S = 0.25
+_HORIZON_SPEED = 1.6  # Speed assumed where the traced road ends before the look-ahead (blind corner).
+_END_MARGIN = 0.6
 _LATERAL_OFFSET = 0.0  # Shift of the followed line, metres (+ left). Set by race-craft.
 # Keep an offset line this far inside the visible road edge (car half-width 0.155 m + margin).
 _EDGE_KEEP_M = 0.15  # Camera reads the road ~25% narrow (kerbs); a strike needs all wheels out.
@@ -146,8 +148,8 @@ def _target_speed(x: np.ndarray, y: np.ndarray, current_speed: float) -> float:
     curvature = np.abs(np.diff(headings)) / ((lengths[:-1] + lengths[1:]) / 2)
     limits = np.sqrt(_LATERAL_ACCEL / np.maximum(curvature, 1e-4))
     distance = np.r_[x[::4][1:-1], x[-1]]
-    limits = np.r_[limits, 1.6 if x[-1] < _DISTANCES[-1] else _MAX_SPEED]
-    available = np.maximum(0.0, distance - max(0.0, current_speed) * _REACTION_S - 0.6)
+    limits = np.r_[limits, _HORIZON_SPEED if x[-1] < _DISTANCES[-1] else _MAX_SPEED]
+    available = np.maximum(0.0, distance - max(0.0, current_speed) * _REACTION_S - _END_MARGIN)
     return float(min(_MAX_SPEED, np.min(np.sqrt(limits**2 + 2 * _BRAKING * available))))
 
 

@@ -137,6 +137,8 @@ class RaceDriver:
         cv_planner_module._LATERAL_ACCEL = self.craft.params.planner_lateral_accel
         cv_planner_module._BRAKING = self.craft.params.planner_braking
         cv_planner_module._REACTION_S = self.craft.params.planner_reaction_s
+        cv_planner_module._HORIZON_SPEED = self.craft.params.planner_horizon_speed_mps
+        cv_planner_module._END_MARGIN = self.craft.params.planner_end_margin_m
         self.planner = PitPlanner(StrategyParams.from_json(strategy) if strategy and strategy.is_file() else None)
         self._warm_up()
         self._reset_race_state()  # Warm-up must leave no trace in the race.

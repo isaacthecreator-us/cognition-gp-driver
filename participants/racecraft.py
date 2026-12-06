@@ -53,6 +53,8 @@ class RaceCraftParams:
     planner_lateral_accel: float = 4.2
     planner_braking: float = 3.4
     planner_reaction_s: float = 0.25
+    planner_horizon_speed_mps: float = 1.6  # Speed assumed where the visible road ends (blind corner).
+    planner_end_margin_m: float = 0.6  # Braking distance kept back from the speed-limit points.
     # Cap speed by the steering actually commanded: v <= sqrt(limit * wheelbase / tan|steer|).
     # Bounds real sideways force on corner exits, where the official tyre model slides wide.
     # 0 disables it.

@@ -562,5 +562,25 @@ class LatencySafetyTest(unittest.TestCase):
         self.assertEqual(sorted(set(sys.modules) - before), [], "modules imported mid-race")
 
 
+class PlannerHorizonTest(unittest.TestCase):
+    def test_horizon_and_margin_come_from_race_params(self):
+        import json
+        import tempfile
+        from pathlib import Path
+
+        from participants import cv_planner
+
+        with tempfile.TemporaryDirectory() as d:
+            Path(d, "race-params.json").write_text(json.dumps(
+                {"planner_horizon_speed_mps": 2.5, "planner_end_margin_m": 0.3, "planner_reaction_s": 0.05}))
+            driver = RaceDriver()
+            driver.load(Path(d))
+        self.assertEqual((cv_planner._HORIZON_SPEED, cv_planner._END_MARGIN, cv_planner._REACTION_S), (2.5, 0.3, 0.05))
+
+    def test_defaults_keep_the_old_planner(self):
+        params = RaceCraftParams()
+        self.assertEqual((params.planner_horizon_speed_mps, params.planner_end_margin_m), (1.6, 0.6))
+
+
 if __name__ == "__main__":
     unittest.main()
