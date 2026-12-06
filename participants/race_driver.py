@@ -176,7 +176,7 @@ class RaceDriver:
 
     def _steer_speed_cap(self, steer: float, speed: float) -> float:
         limit = self.craft.params.steer_lateral_limit
-        if limit <= 0 or not math.isfinite(steer) or abs(steer) < 0.02:
+        if limit <= 0 or not math.isfinite(steer) or abs(steer) < self.craft.params.steer_cap_min_rad:
             return speed
         cap = math.sqrt(limit * WHEELBASE_M / abs(math.tan(steer)))
         return min(speed, max(cap, MIN_CORNER_SPEED_MPS))

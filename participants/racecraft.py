@@ -57,6 +57,7 @@ class RaceCraftParams:
     # Bounds real sideways force on corner exits, where the official tyre model slides wide.
     # 0 disables it.
     steer_lateral_limit: float = 0.0
+    steer_cap_min_rad: float = 0.02  # Ignore steering below this (straight-line corrections).
 
     # Following: keep at least this time gap to an aligned car ahead.
     follow_gap_s: float = 0.32

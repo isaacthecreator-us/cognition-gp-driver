@@ -352,6 +352,9 @@ class RaceDriverTest(unittest.TestCase):
         self.assertEqual(driver._steer_speed_cap(0.01, 8.0), 8.0)   # Straights untouched.
         self.assertEqual(driver._steer_speed_cap(0.4, 3.0), max(1.5, min(3.0, math.sqrt(8 * 0.33 / math.tan(0.4)))))
         self.assertEqual(driver._steer_speed_cap(0.19, 2.0), 2.0)   # Never raises speed.
+        driver.craft.params.steer_cap_min_rad = 0.08
+        self.assertEqual(driver._steer_speed_cap(0.06, 8.0), 8.0)   # Straight-line wiggle: ignored.
+        self.assertLess(driver._steer_speed_cap(0.19, 8.0), 5.0)    # GP1 corner exit: still capped.
 
     def test_planner_crash_still_serves_the_stop(self):
         driver = self.make(lambda obs: Action(0.0, 7.0))
