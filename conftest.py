@@ -1,10 +1,17 @@
-"""Skip test files that need modules only the private scoring checkout provides.
+"""Pytest fallbacks for running without the private scoring checkout.
 
-The public simulator (``gp-sim``) ships ``simulation.grand_prix`` without these
-modules. With the scoring checkout on ``PYTHONPATH`` every file is collected.
+If no simulator provides ``simulation.grand_prix.policy``, the dataclass stand-in
+in ``tests/sim_stub.py`` is installed. Test files that need modules only the
+scoring checkout provides are not collected; the public simulator (``gp-sim``)
+ships ``simulation.grand_prix`` without them. With the scoring checkout on
+``PYTHONPATH`` every file is collected against the real modules.
 """
 
 import importlib
+
+from tests import sim_stub
+
+SIM_STUB = sim_stub.install()
 
 
 def _missing(module: str) -> bool:
@@ -27,5 +34,6 @@ collect_ignore = sorted(_skipped)
 
 
 def pytest_report_header(config):
-    return [f"skipping {path}: scoring checkout module {', '.join(missing)} not importable"
-            for path, missing in sorted(_skipped.items())]
+    stub = ["simulation.grand_prix.policy not importable: using tests/sim_stub.py"] if SIM_STUB else []
+    return stub + [f"skipping {path}: scoring checkout module {', '.join(missing)} not importable"
+                   for path, missing in sorted(_skipped.items())]
